@@ -24,14 +24,11 @@ function friendlyNetworkError(err: unknown): string {
   if (/ECONNREFUSED/i.test(msg)) return '连接被拒绝：目标端口未开放或服务未启动'
   if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return '无法解析目标主机地址'
   if (/ECONNRESET/i.test(msg)) return '连接被远端重置'
-  return `连接失败：${msg}`
+  return '连接失败，请联系管理员'
 }
 
 function bridgeFailure(err: unknown): { code: string; message: string } {
-  if (err instanceof RustDeskBridgeError) return { code: err.code, message: err.message }
-  const anyErr = err as any
-  if (anyErr?.code && typeof anyErr.message === 'string') return { code: String(anyErr.code), message: anyErr.message }
-  return { code: 'bridge_error', message: 'RustDesk 终端连接失败，请稍后重试或联系管理员' }
+  return { code: err instanceof RustDeskBridgeError ? err.code : 'bridge_error', message: 'RustDesk 终端连接失败，请稍后重试或联系管理员' }
 }
 
 export async function handleTerminalSocket(socket: WebSocket, req: FastifyRequest, resourceId: string): Promise<void> {
@@ -115,23 +112,22 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
   socket.on('close', () => finish())
   socket.on('error', () => finish())
 
+  const sendReadyFrame = () => send(socket, {
+    type: 'ready',
+    sessionId,
+    protocol: shell.protocol,
+    demo: isDemo,
+    hostLabel: row.name,
+  })
+
   // ---------------- Demo sandbox shell ----------------
   if (isDemo) {
-    send(socket, {
-      type: 'ready',
-      sessionId,
-      protocol: shell.protocol,
-      demo: true,
-      hostLabel: row.name,
-      host: shell.host,
-      port: shell.port,
-      username: shell.username,
-    })
+    sendReadyFrame()
     const shellProc = new DemoShell({
       resourceId: row.id,
       hostname: row.name,
       os: cfg.os || 'Linux',
-      username: shell.username || 'ops',
+      username: 'ops',
       rootPath: cfg.files?.rootPath || '/',
       write: (data) => send(socket, { type: 'data', data: Buffer.from(data, 'utf8').toString('base64') }),
       exit: () => {
@@ -188,21 +184,12 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     const sendReady = () => {
       if (readySent) return
       readySent = true
-      send(socket, {
-        type: 'ready',
-        sessionId,
-        protocol: 'rustdesk',
-        demo: false,
-        hostLabel: row.name,
-        host: rd.peerInfo.hostname || row.name,
-        port: 0,
-        username: rd.peerInfo.username || '',
-      })
+      sendReadyFrame()
     }
-    rd.onClose((reason) => {
+    rd.onClose(() => {
       if (finished) return
-      send(socket, { type: 'exit', message: `RustDesk 终端已断开：${reason}` })
-      finish(`RustDesk 终端断开：${reason}`)
+      send(socket, { type: 'exit', message: 'RustDesk 终端已断开' })
+      finish('RustDesk 终端已断开')
       try {
         socket.close(1000, 'closed')
       } catch {
@@ -214,7 +201,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
         const tr = msg.terminal_response
         if (tr.opened) {
           if (tr.opened.success === false) {
-            fail(String(tr.opened.message || '目标主机拒绝打开终端'), 'terminal_open_failed')
+            fail('目标主机拒绝打开终端', 'terminal_open_failed')
             rd.close('终端打开失败')
           } else {
             sendReady()
@@ -240,8 +227,8 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
             /* ignore */
           }
         } else if (tr.error) {
-          send(socket, { type: 'error', code: 'terminal_error', message: String(tr.error.message || 'RustDesk 终端发生错误') })
-          finish(`RustDesk 终端错误：${tr.error.message || ''}`)
+          send(socket, { type: 'error', code: 'terminal_error', message: 'RustDesk 终端发生错误' })
+          finish('RustDesk 终端错误')
           try {
             socket.close(1011, 'terminal_error')
           } catch {
@@ -302,7 +289,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     try {
       secret = requireVaultSecret(row.id, 'shell')
     } catch (err) {
-      fail(err instanceof Error ? err.message : '凭据缺失', 'secret_missing')
+      fail('凭据不可用', 'secret_missing')
       return
     }
     const conn = new SshClient()
@@ -328,16 +315,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
           return
         }
         stream = s
-        send(socket, {
-          type: 'ready',
-          sessionId,
-          protocol: 'ssh',
-          demo: false,
-          hostLabel: row.name,
-          host: shell.host,
-          port: shell.port,
-          username: shell.username,
-        })
+        sendReadyFrame()
         s.on('data', (chunk: Buffer) => send(socket, { type: 'data', data: Buffer.from(chunk).toString('base64') }))
         s.stderr?.on('data', (chunk: Buffer) => send(socket, { type: 'data', data: Buffer.from(chunk).toString('base64') }))
         s.on('close', () => {
@@ -353,7 +331,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
       if (!connected) fail(friendlyNetworkError(err), 'ssh_error')
       else {
         send(socket, { type: 'error', code: 'ssh_error', message: friendlyNetworkError(err) })
-        finish(`SSH 连接出错：${safeError(err)}`)
+        finish(friendlyNetworkError(err))
         socket.close(1011, 'ssh_error')
       }
     })

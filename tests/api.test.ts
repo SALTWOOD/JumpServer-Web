@@ -503,6 +503,9 @@ try {
 
     const memberCreate = await member.req('POST', '/api/resources', { payload })
     check('member POST /api/resources → 403', memberCreate.statusCode === 403)
+    check('member cannot edit granted resource', (await member.req('PATCH', '/api/resources/res_web01', { payload: { name: 'changed' } })).statusCode === 403)
+    check('member cannot delete granted resource', (await member.req('DELETE', '/api/resources/res_web01')).statusCode === 403)
+    check('member cannot probe granted resource', (await member.req('POST', '/api/resources/res_web01/test')).statusCode === 403)
 
     // throwaway delete check
     const tempCreate = await admin.req('POST', '/api/resources', { payload: { ...payload, name: 'qa-throwaway' } })
@@ -1180,6 +1183,7 @@ try {
     await demoT.opened
     const ready = await demoT.json((m) => m.type === 'ready', 8000, 'demo shell ready')
     check('demo SSH terminal → ready(demo, ssh)', ready.demo === true && ready.protocol === 'ssh' && ready.hostLabel === 'prod-web-01', JSON.stringify(ready).slice(0, 180))
+    check('SSH ready exposes only public metadata', Object.keys(ready).sort().join(',') === 'demo,hostLabel,kind,protocol,sessionId,type')
     demoT.send({ type: 'input', data: b64('whoami\n') })
     let shellOut = ''
     await waitFor(() => {
@@ -1379,7 +1383,7 @@ try {
       const t = openWs(`/ws/terminal/${bridgeId}`, member)
       await t.opened
       const ready = await t.json((m) => m.type === 'ready', 20000, 'rustdesk terminal ready')
-      check('RustDesk terminal bridge reaches ready with sanitized peer info', ready.protocol === 'rustdesk' && ready.demo === false && ready.host === 'fake-rustdesk-host' && ready.username === 'ops', JSON.stringify(ready).slice(0, 200))
+      check('RustDesk terminal bridge reaches ready with sanitized peer info', ready.protocol === 'rustdesk' && ready.demo === false && Object.keys(ready).sort().join(',') === 'demo,hostLabel,kind,protocol,sessionId,type', JSON.stringify(ready).slice(0, 200))
       check('terminal login used RustDesk terminal channel (conn_type=5)', fake.events.punchRequests.some((p) => p.conn_type === 5) && fake.events.loginRequests.some((l) => !!l.terminal), JSON.stringify(fake.events.loginRequests.at(-1)?.terminal || null))
       const open = fake.events.terminalActions.find((a: any) => a.open)
       check('bridge opened RustDesk terminal (rows/cols)', open?.open?.rows === 32 && open?.open?.cols === 120, JSON.stringify(open)?.slice(0, 120))
@@ -1581,7 +1585,7 @@ try {
       const t = openWs(`/ws/terminal/${directId}`, member)
       await t.opened
       const tReady = await t.json((m) => m.type === 'ready', 15000, 'direct terminal ready')
-      check('terminal inherits direct-mode config', tReady.protocol === 'rustdesk' && tReady.host === 'fake-direct-host', JSON.stringify(tReady).slice(0, 160))
+      check('direct terminal hides peer identity', tReady.protocol === 'rustdesk' && Object.keys(tReady).sort().join(',') === 'demo,hostLabel,kind,protocol,sessionId,type', JSON.stringify(tReady).slice(0, 160))
       t.send({ type: 'input', data: b64('id\n') })
       let out = ''
       await waitFor(() => {

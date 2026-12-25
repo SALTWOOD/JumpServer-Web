@@ -122,7 +122,7 @@ function connect() {
     if (msg.type === 'ready') {
       status.value = 'connected'
       sessionId.value = msg.sessionId || ''
-      connectedLabel.value = `${msg.username ? msg.username + '@' : ''}${msg.hostLabel || props.resourceName} · ${String(msg.protocol || '').toUpperCase()}${msg.demo ? ' · 演示沙箱' : ''}`
+      connectedLabel.value = `${msg.hostLabel || props.resourceName} · ${String(msg.protocol || '').toUpperCase()}${msg.demo ? ' · 演示沙箱' : ''}`
       statusText.value = '已连接'
       fitNow()
       term?.focus()
