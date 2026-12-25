@@ -26,9 +26,10 @@ import type {
   SecretSlot,
   ServerConfig,
   ShellConfig,
+  StorageConfig,
 } from '../../shared/types.js'
 
-const TYPES: ResourceType[] = ['server']
+const TYPES: ResourceType[] = ['server', 'storage']
 
 function str(v: unknown): string {
   return v === undefined || v === null ? '' : String(v).trim()
@@ -40,8 +41,10 @@ function portNum(v: unknown, fallback: number): number {
   return Math.floor(n)
 }
 
-function allowedSlots(_type: ResourceType): SecretSlot[] {
-  return ['desktop', 'shell', 'files']
+function allowedSlots(type: ResourceType): SecretSlot[] {
+  if (type === 'server') return ['desktop', 'shell', 'files']
+  if (type === 'storage') return ['storage']
+  return []
 }
 
 function parseDirectAddress(rawHost: unknown, rawPort: unknown): { host: string; port: number } {
@@ -227,16 +230,66 @@ function normalizeServer(input: any): ServerConfig {
   return cfg
 }
 
-function normalizeConfig(input: unknown): ResourceConfig {
+function normalizeStorage(input: any): StorageConfig {
+  const raw = input || {}
+  const protocol = str(raw.protocol)
+  if (protocol !== 's3' && protocol !== 'webdav') throw badRequest('请选择存储池协议（S3 / WebDAV）')
+  const endpointInput = str(raw.endpoint)
+  if (!endpointInput) throw badRequest('请填写存储池端点地址')
+  let url: URL
+  try {
+    url = new URL(endpointInput)
+  } catch {
+    throw badRequest('存储池端点必须是合法的 URL')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw badRequest('存储池端点仅支持 http:// 或 https://')
+  if (url.username || url.password) throw badRequest('存储池端点不要包含账号密码，请填写到凭据中')
+  const out: StorageConfig = { protocol, endpoint: endpointInput.replace(/\/+$/, '') }
+  if (protocol === 's3') {
+    out.region = str(raw.region) || 'us-east-1'
+    const bucket = str(raw.bucket)
+    if (bucket) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/.test(bucket)) throw badRequest('Bucket 名称格式无效')
+      out.bucket = bucket
+    }
+  } else {
+    const basePath = str(raw.basePath).replace(/\\/g, '/')
+    if (basePath && basePath.includes('..')) throw badRequest('WebDAV 根路径不能包含 ..')
+    out.basePath = basePath ? '/' + basePath.replace(/^\/+|\/+$/g, '') : ''
+    const username = str(raw.username)
+    if (username) out.username = username.slice(0, 120)
+  }
+  return out
+}
+
+function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
+  if (type === 'storage') return normalizeStorage(input)
   return normalizeServer(input)
 }
 
-export function extractSecrets(_type: ResourceType, input: any): { slot: SecretSlot; kind: string; payload: Record<string, unknown> }[] {
+export function extractSecrets(type: ResourceType, input: any): { slot: SecretSlot; kind: string; payload: Record<string, unknown> }[] {
   const secrets = input || {}
   const out: { slot: SecretSlot; kind: string; payload: Record<string, unknown> }[] = []
-  for (const slot of allowedSlots('server')) {
+  for (const slot of allowedSlots(type)) {
     const s = secrets[slot]
     if (!s || typeof s !== 'object') continue
+    if (slot === 'storage') {
+      const accessKeyId = str(s.accessKeyId)
+      const secretAccessKey = str(s.secretAccessKey)
+      if (accessKeyId && secretAccessKey) {
+        out.push({ slot, kind: 's3', payload: { accessKeyId, secretAccessKey, ...(str(s.sessionToken) ? { sessionToken: str(s.sessionToken) } : {}) } })
+        continue
+      }
+      if (accessKeyId || secretAccessKey) throw badRequest('S3 Access Key ID 与 Secret Access Key 需同时填写')
+      const username = str(s.username)
+      const password = str(s.password ?? s.value)
+      if (username && password) {
+        out.push({ slot, kind: 'basic', payload: { username, password } })
+      } else if (username || password) {
+        throw badRequest('WebDAV Basic 认证需要同时填写用户名与密码')
+      }
+      continue
+    }
     const value = str(s.value ?? s.password ?? s.privateKey)
     if (!value) continue
     if (slot !== 'desktop' && (s.kind === 'key' || value.includes('PRIVATE KEY'))) {
@@ -248,6 +301,16 @@ export function extractSecrets(_type: ResourceType, input: any): { slot: SecretS
     }
   }
   return out
+}
+
+function requireStorageSecret(type: ResourceType, config: ResourceConfig, rowId: string | null, newSecrets: { slot: string; kind: string }[]): void {
+  if (type !== 'storage' || (config as StorageConfig).protocol !== 's3') return
+  if (newSecrets.some((s) => s.slot === 'storage' && s.kind === 's3')) return
+  if (rowId) {
+    const existing = get<{ kind: string }>("SELECT kind FROM vault_secrets WHERE resource_id = ? AND slot = 'storage'", rowId)
+    if (existing?.kind === 's3') return
+  }
+  throw badRequest('S3 存储池需要填写 Access Key ID 与 Secret Access Key')
 }
 
 function auditDTO(row: any): AuditDTO {
@@ -285,9 +348,32 @@ async function tcpProbe(host: string, port: number, timeoutMs = 3500): Promise<n
   return Date.now() - start
 }
 
-async function probeResource(config: ResourceConfig): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+async function probeStorage(config: StorageConfig, startedAt: number): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  try {
+    const res = await fetch(config.endpoint, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
+      headers: { 'User-Agent': 'Jump-Healthcheck/1.0' },
+    })
+    const latency = Date.now() - startedAt
+    const ok = res.status < 500 || res.status === 401 || res.status === 403
+    return {
+      ok,
+      latencyMs: latency,
+      message: ok
+        ? `${config.protocol === 's3' ? 'S3' : 'WebDAV'} 端点可达（HTTP ${res.status}）`
+        : `${config.protocol === 's3' ? 'S3' : 'WebDAV'} 端点返回 HTTP ${res.status}`,
+    }
+  } catch (err) {
+    return { ok: false, latencyMs: Date.now() - startedAt, message: safeError(err) }
+  }
+}
+
+async function probeResource(type: ResourceType, config: ResourceConfig): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const start = Date.now()
   try {
+    if (type === 'storage') return await probeStorage(config as StorageConfig, start)
     const c = normalizeServerConfig(config)
     const rdChannels: ('desktop' | 'shell' | 'files')[] = []
     if (c.desktop) rdChannels.push('desktop')
@@ -327,7 +413,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/resources', async (req, reply) => {
     try {
       const user = requireUser(req)
-      const rows = all<any>("SELECT * FROM resources WHERE type = 'server' ORDER BY created_at DESC")
+      const rows = all<any>('SELECT * FROM resources ORDER BY created_at DESC')
       return reply.send({ resources: rows.map((r) => toResourceDTO(r, user)) })
     } catch (err) {
       return replyError(reply, err)
@@ -362,8 +448,9 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       if (!name) throw badRequest('请填写资源名称')
       if (name.length > 60) throw badRequest('资源名称不能超过 60 个字符')
       if (get('SELECT id FROM resources WHERE name = ?', name)) throw badRequest('已存在同名资源，请更换名称')
-      const config = normalizeConfig(body.config)
+      const config = normalizeConfig(type, body.config)
       const secrets = extractSecrets(type, body.secrets)
+      requireStorageSecret(type, config, null, secrets)
       const id = randomId('res', 6)
       const now = nowIso()
       tx(() => {
@@ -385,7 +472,11 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
         }
       })
       const row = getResourceRow(id)
-      audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: `新增服务器资源（${[config.desktop ? '图形' : '', config.shell ? '命令行' : '', config.files ? '文件' : ''].filter(Boolean).join(' / ')}）` })
+      const createdDetail =
+        type === 'storage'
+          ? `新增存储池（${(config as StorageConfig).protocol === 's3' ? 'S3' : 'WebDAV'}）`
+          : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
+      audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: createdDetail })
       if (secrets.length) audit(req, { action: 'vault.secret.created', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `已加密托管 ${secrets.map((s) => s.slot).join(', ')} 凭据` })
       return reply.send({ resource: toResourceDTO(row, admin) })
     } catch (err) {
@@ -403,8 +494,9 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       if (!name) throw badRequest('资源名称不能为空')
       if (name !== row.name && get('SELECT id FROM resources WHERE name = ? AND id != ?', name, id)) throw badRequest('已存在同名资源')
       const existingConfig = parseResourceConfig(row)
-      const config = body.config !== undefined ? normalizeConfig(body.config) : existingConfig
+      const config = body.config !== undefined ? normalizeConfig(row.type, body.config) : existingConfig
       const secrets = extractSecrets(row.type, body.secrets)
+      requireStorageSecret(row.type, config, id, secrets)
       const now = nowIso()
       tx(() => {
         run(
@@ -465,7 +557,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       if (row.is_demo && DEMO_MODE) {
         result = { ok: true, latencyMs: 9 + Math.floor(Math.random() * 18), message: '演示资源 · 健康检查通过' }
       } else {
-        result = await probeResource(config)
+        result = await probeResource(row.type, config)
       }
       const status = row.status === 'maintenance' ? 'maintenance' : result.ok ? 'online' : 'offline'
       run('UPDATE resources SET status = ?, last_checked_at = ?, last_error = ?, updated_at = ? WHERE id = ?', status, now, result.ok ? null : result.message, now, id)
@@ -483,7 +575,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       const row = getResourceRow(id)
       if (getEffectiveAccess(user, row).channels.length === 0) throw forbidden('没有访问该资源的权限', 'channel_forbidden')
       const cfg = parseResourceConfig(row) as ServerConfig
-      if (!cfg.mac) throw badRequest('该资源尚未配置 MAC 地址', 'mac_missing')
+      if (row.type !== 'server' || !cfg.mac) throw badRequest('该资源尚未配置 MAC 地址', 'mac_missing')
       try {
         await sendWakeOnLan(cfg.mac)
       } catch (err) {

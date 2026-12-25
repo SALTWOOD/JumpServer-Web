@@ -8,6 +8,7 @@ import {
   type SecretSlotDTO,
   type ServerConfig,
   type SessionDescriptor,
+  type StorageConfig,
   type SessionUser,
 } from '../../shared/types.js'
 import { all, get, parseJson } from './db.js'
@@ -38,12 +39,14 @@ export function getResourceRow(id: string): ResourceRow {
 
 /** 解析并规范化存储的配置。 */
 export function parseResourceConfig(row: ResourceRow): ResourceConfig {
-  return normalizeServerConfig(parseJson<Record<string, unknown>>(row.config, {}))
+  const raw = parseJson<Record<string, unknown>>(row.config, {})
+  if (row.type === 'server') return normalizeServerConfig(raw)
+  return raw as unknown as ResourceConfig
 }
 
 export function listSecretSlots(resourceId: string): SecretSlotDTO[] {
   return all<{ slot: string; kind: string; updated_at: string }>(
-    "SELECT slot, kind, updated_at FROM vault_secrets WHERE resource_id = ? AND slot IN ('desktop','shell','files') ORDER BY slot",
+    'SELECT slot, kind, updated_at FROM vault_secrets WHERE resource_id = ? ORDER BY slot',
     resourceId,
   ).map((r) => ({ slot: r.slot as SecretSlotDTO['slot'], configured: true, kind: r.kind, updatedAt: r.updated_at }))
 }
@@ -65,6 +68,25 @@ function rustDeskSummary(cfg: ServerConfig, channel: 'shell' | 'files', kind: 't
 export function describeSessions(row: ResourceRow, redact = false): SessionDescriptor[] {
   const cfg = parseResourceConfig(row) as ServerConfig
   const out: SessionDescriptor[] = []
+
+  if (row.type === 'storage') {
+    const st = cfg as unknown as StorageConfig
+    const isS3 = st.protocol === 's3'
+    return [
+      {
+        channel: 'files',
+        protocol: st.protocol,
+        protocolLabel: isS3 ? 'S3' : 'WebDAV',
+        title: '文件管理',
+        summary: redact ? (isS3 ? 'S3 存储池' : 'WebDAV 存储池') : st.endpoint || '未配置端点',
+        detail: redact
+          ? '经后端代理'
+          : isS3
+            ? `对象存储${st.bucket ? ` · 默认桶 ${st.bucket}` : ' · 多桶模式'}`
+            : `WebDAV${st.basePath ? ` · 根路径 ${st.basePath}` : ''}`,
+      },
+    ]
+  }
 
   if (cfg.desktop?.protocol === 'rustdesk') {
     const rd = cfg.desktop.rustdesk
@@ -144,7 +166,7 @@ export function describeSessions(row: ResourceRow, redact = false): SessionDescr
 }
 
 export function getEffectiveAccess(user: SessionUser, resource: Pick<ResourceRow, 'id' | 'type'>): ResourceAccessInfo {
-  const allChannels = CHANNELS_BY_TYPE.server
+  const allChannels = CHANNELS_BY_TYPE[resource.type] || CHANNELS_BY_TYPE.server
   if (user.role === 'admin') {
     return { channels: [...allChannels], via: [{ type: 'admin', name: '管理员' }] }
   }
@@ -184,14 +206,14 @@ export function toResourceDTO(row: ResourceRow, user: SessionUser): ResourceDTO 
   const cfg = parseResourceConfig(row)
   return {
     id: row.id,
-    type: 'server',
+    type: row.type,
     name: row.name,
     description: row.description,
     tags: parseJson<string[]>(row.tags, []),
     status: row.status,
     isDemo: !!row.is_demo,
     config: isAdmin ? cfg : null,
-    wolEnabled: !!cfg.mac,
+    wolEnabled: row.type === 'server' && !!(cfg as ServerConfig).mac,
     sessions: describeSessions(row, !isAdmin),
     secretSlots: isAdmin ? listSecretSlots(row.id) : [],
     createdAt: row.created_at,
@@ -217,5 +239,5 @@ export function normalizeTags(input: unknown): string[] {
 }
 
 export function listAllResourceRows(): ResourceRow[] {
-  return all<ResourceRow>("SELECT * FROM resources WHERE type = 'server' ORDER BY created_at DESC")
+  return all<ResourceRow>('SELECT * FROM resources ORDER BY created_at DESC')
 }

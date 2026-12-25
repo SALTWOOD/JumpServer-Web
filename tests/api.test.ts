@@ -261,13 +261,13 @@ try {
     const evil = await anon.req('POST', '/api/demo/login', { payload: { role: 'admin' }, origin: 'http://evil.example' })
     check('cross-origin mutating request rejected (CSRF)', evil.statusCode === 403 && parse(evil).code === 'csrf_origin_mismatch', evil.body.slice(0, 120))
 
-    // Removed products must be gone from the API surface
+    // Auth guards on the storage API; database / website endpoints are still absent
     const oldStorage = await anon.req('GET', '/api/storage/res_backup_s3/list')
-    check('removed storage API → 404', oldStorage.statusCode === 404, `got ${oldStorage.statusCode}`)
+    check('unauthenticated storage API → 401', oldStorage.statusCode === 401, `got ${oldStorage.statusCode}`)
     const oldDb = await anon.req('GET', '/api/db/res_order_db/schema')
-    check('removed database API → 404', oldDb.statusCode === 404, `got ${oldDb.statusCode}`)
+    check('database API not present yet → 404', oldDb.statusCode === 404, `got ${oldDb.statusCode}`)
     const oldSite = await anon.req('GET', '/gateway/site/res_wiki_site/')
-    check('removed website proxy → 404', oldSite.statusCode === 404, `got ${oldSite.statusCode}`)
+    check('website proxy not present yet → 404', oldSite.statusCode === 404, `got ${oldSite.statusCode}`)
   }
 
   // =========================================================================
@@ -299,13 +299,13 @@ try {
   }
 
   // =========================================================================
-  section('3. Admin dashboard & seeded three-channel servers')
+  section('3. Admin dashboard & seeded resources')
   // =========================================================================
   {
     const dash = await admin.req('GET', '/api/dashboard')
     const d = parse(dash)
-    check('admin dashboard loads with seeded servers', dash.statusCode === 200 && d.resources?.total === 4, `total=${d.resources?.total}`)
-    check('resource type map only contains server', d.resources?.byType?.server === 4 && Object.keys(d.resources.byType).length === 1, JSON.stringify(d.resources?.byType))
+    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 6, `total=${d.resources?.total}`)
+    check('resource type map reports 4 servers + 2 storage pools', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && Object.keys(d.resources.byType).length === 2, JSON.stringify(d.resources?.byType))
     check('7-day session trend present', Array.isArray(d.sessions?.trend) && d.sessions.trend.length === 7)
     check('session channel counters are desktop/shell/files only', ['desktop', 'shell', 'files'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell', JSON.stringify(d.sessions?.byChannel))
     check('member stats visible to admin', d.members?.total >= 4 && typeof d.members?.passkeys === 'number')
@@ -313,8 +313,7 @@ try {
 
     const list = await admin.req('GET', '/api/resources')
     const body = parse(list)
-    check('GET /api/resources admin → exactly 4 server resources', list.statusCode === 200 && body.resources.length === 4 && body.resources.every((r: any) => r.type === 'server'), list.body.slice(0, 160))
-    check('seed has no legacy resource types', !/storage_pool|database|website/.test(list.body))
+    check('GET /api/resources admin → 4 servers + 2 storage pools', list.statusCode === 200 && body.resources.length === 6 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2, list.body.slice(0, 160))
     const raw = list.body
     check('admin API response never leaks vault plaintext', !raw.includes('demo-rustdesk') && !raw.includes('demo-ssh-pass') && !raw.includes('demo-fin-rd-pass'))
 
@@ -327,6 +326,11 @@ try {
     check('res_fin07 is desktop-only (no shell/files required)', !!fin07?.config?.desktop && !fin07?.config?.shell && !fin07?.config?.files)
     const gpu03 = body.resources.find((r: any) => r.id === 'res_gpu03')
     check('res_gpu03 shell uses RustDesk terminal inheriting desktop', gpu03?.config?.shell?.protocol === 'rustdesk' && gpu03?.config?.files?.protocol === 'rustdesk')
+    const backupS3 = body.resources.find((r: any) => r.id === 'res_backup_s3')
+    check('res_backup_s3 is an S3 storage pool with one files channel', backupS3?.type === 'storage' && backupS3?.config?.protocol === 's3' && backupS3?.config?.bucket === 'jump-archive' && backupS3?.sessions?.length === 1 && backupS3.sessions[0].channel === 'files' && backupS3.sessions[0].protocol === 's3', JSON.stringify(backupS3?.config)?.slice(0, 180))
+    check('res_backup_s3 secret slot kind=s3 (no plaintext leaked)', backupS3?.secretSlots?.length === 1 && backupS3.secretSlots[0].slot === 'storage' && backupS3.secretSlots[0].kind === 's3' && !list.body.includes('JDEMOACCESSKEY') && !list.body.includes('demo-secret-key'))
+    const assetsDav = body.resources.find((r: any) => r.id === 'res_assets_dav')
+    check('res_assets_dav is a WebDAV storage pool (basePath /assets)', assetsDav?.config?.protocol === 'webdav' && assetsDav?.config?.basePath === '/assets' && assetsDav?.secretSlots?.[0]?.kind === 'basic' && !list.body.includes('demo-webdav'))
 
     const detail = await admin.req('GET', '/api/resources/res_web01')
     const det = parse(detail)
@@ -704,7 +708,109 @@ try {
   }
 
   // =========================================================================
-  section('7. Demo desktop launch & demo terminal session')
+  section('7. Storage pools (S3 / WebDAV)')
+  // =========================================================================
+  {
+    // --- Member scope: res_backup_s3 granted (ops + direct), res_assets_dav not granted to member
+    const s3List = await member.req('GET', '/api/storage/res_backup_s3/list')
+    const s3b = parse(s3List)
+    check('granted member lists seeded S3 pool', s3List.statusCode === 200 && s3b.protocol === 's3' && s3b.demo === true && s3b.path === '/jump-archive' && s3b.buckets?.some((b: any) => b.name === 'jump-archive'), s3List.body.slice(0, 220))
+    check('S3 root shows seeded objects and prefixes', s3b.entries?.some((e: any) => e.name === 'README.txt' && e.type === 'file') && s3b.entries?.some((e: any) => e.name === 'prod-web-01' && e.type === 'dir'), JSON.stringify(s3b.entries?.map((e: any) => e.name)))
+
+    const s3Sub = parse(await member.req('GET', '/api/storage/res_backup_s3/list?path=/jump-archive/prod-web-01/2026-12-24'))
+    check('S3 prefix listing returns nested snapshot files', s3Sub.entries?.some((e: any) => e.name === 'manifest.json') && s3Sub.entries?.some((e: any) => e.name === 'db-2026-12-24.sql.gz'))
+
+    const s3outside = await member.req('GET', '/api/storage/res_backup_s3/list?path=/db-snapshots')
+    check('S3 bucket confinement rejects other buckets → 403', s3outside.statusCode === 403, `got ${s3outside.statusCode}`)
+
+    const davDenied = await member.req('GET', '/api/storage/res_assets_dav/list')
+    check('member without files grant cannot list WebDAV pool → 403', davDenied.statusCode === 403 && parse(davDenied).code === 'channel_forbidden', davDenied.body.slice(0, 140))
+
+    // --- WebDAV (admin) CRUD on demo sandbox
+    const davList = await admin.req('GET', '/api/storage/res_assets_dav/list')
+    const davb = parse(davList)
+    check('admin lists WebDAV pool at basePath', davList.statusCode === 200 && davb.protocol === 'webdav' && davb.demo === true && davb.path === '/assets' && davb.entries?.some((e: any) => e.name === 'README.md'), davList.body.slice(0, 200))
+
+    const davMkdir = await admin.req('POST', '/api/storage/res_assets_dav/mkdir', { payload: { path: '/assets/qa-dir' } })
+    check('WebDAV mkdir /assets/qa-dir → 200', davMkdir.statusCode === 200 && parse(davMkdir).entry?.type === 'dir', davMkdir.body.slice(0, 180))
+
+    const boundary = '----JumpBoundary' + Date.now()
+    const content = 'jump-storage-ok'
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\nContent-Type: text/plain\r\n\r\n`),
+      Buffer.from(content, 'utf8'),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ])
+    const upload = await admin.req('POST', '/api/storage/res_assets_dav/upload?path=/assets/qa-dir', {
+      payload: body,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    })
+    check('WebDAV multipart upload → 200', upload.statusCode === 200 && parse(upload).entry?.path === '/assets/qa-dir/note.txt', upload.body.slice(0, 200))
+
+    const dl = await admin.req('GET', '/api/storage/res_assets_dav/download?path=/assets/qa-dir/note.txt')
+    check('WebDAV download returns exact content', dl.statusCode === 200 && dl.body === content && String(dl.headers['cache-control']).includes('no-store'), `status=${dl.statusCode} cc=${dl.headers['cache-control']}`)
+
+    const rename = await admin.req('POST', '/api/storage/res_assets_dav/rename', { payload: { from: '/assets/qa-dir/note.txt', to: '/assets/qa-dir/renamed.txt', type: 'file' } })
+    check('WebDAV rename object → 200', rename.statusCode === 200 && parse(rename).ok === true, rename.body.slice(0, 160))
+    const afterRename = parse(await admin.req('GET', '/api/storage/res_assets_dav/list?path=/assets/qa-dir'))
+    check('renamed object visible, old name gone', afterRename.entries?.some((e: any) => e.name === 'renamed.txt') && !afterRename.entries?.some((e: any) => e.name === 'note.txt'))
+
+    const delDir = await admin.req('DELETE', '/api/storage/res_assets_dav?path=/assets/qa-dir&type=dir')
+    check('WebDAV recursive delete directory → 200', delDir.statusCode === 200 && parse(delDir).ok === true, delDir.body.slice(0, 160))
+    const goneDir = await admin.req('GET', '/api/storage/res_assets_dav/list?path=/assets/qa-dir')
+    check('deleted WebDAV directory → 404', goneDir.statusCode === 404, `got ${goneDir.statusCode}`)
+
+    const escapeDav = await admin.req('GET', '/api/storage/res_assets_dav/list?path=/etc')
+    check('WebDAV path outside basePath rejected → 403', escapeDav.statusCode === 403, `got ${escapeDav.statusCode}`)
+
+    // --- Validation & real (non-demo) storage config
+    const badEndpoint = await admin.req('POST', '/api/resources', {
+      payload: { type: 'storage', name: 'qa-bad-endpoint', config: { protocol: 's3', endpoint: 'ftp://example.com' }, secrets: {} },
+    })
+    check('storage endpoint must be http(s) → 400', badEndpoint.statusCode === 400, `got ${badEndpoint.statusCode}`)
+    const badProtocol = await admin.req('POST', '/api/resources', {
+      payload: { type: 'storage', name: 'qa-bad-proto', config: { protocol: 'ftp', endpoint: 'https://x.example' }, secrets: {} },
+    })
+    check('storage protocol other than s3/webdav rejected → 400', badProtocol.statusCode === 400, `got ${badProtocol.statusCode}`)
+    const noKeys = await admin.req('POST', '/api/resources', {
+      payload: { type: 'storage', name: 'qa-s3-nokeys', config: { protocol: 's3', endpoint: 'https://s3.example.com', region: 'us-east-1' }, secrets: {} },
+    })
+    check('S3 pool without key pair rejected → 400', noKeys.statusCode === 400 && /Access Key/.test(noKeys.body), noKeys.body.slice(0, 160))
+    const halfKeys = await admin.req('POST', '/api/resources', {
+      payload: { type: 'storage', name: 'qa-s3-half', config: { protocol: 's3', endpoint: 'https://s3.example.com' }, secrets: { storage: { slot: 'storage', accessKeyId: 'AKIA123' } } },
+    })
+    check('S3 pool with only Access Key ID rejected → 400', halfKeys.statusCode === 400, halfKeys.body.slice(0, 160))
+
+    const realS3 = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'storage',
+        name: 'qa-real-s3',
+        config: { protocol: 's3', endpoint: 'https://s3.example.com/', region: 'ap-east-1', bucket: 'team-bucket' },
+        secrets: { storage: { slot: 'storage', kind: 's3', accessKeyId: 'AKIA-QA-123', secretAccessKey: 'qa-secret-key-456' } },
+      },
+    })
+    const realS3Id = parse(realS3).resource?.id || ''
+    cleanupResourceIds.push(realS3Id)
+    const r3 = parse(realS3).resource
+    check('valid S3 pool created with normalized endpoint + secret slot', realS3.statusCode === 200 && r3?.type === 'storage' && r3?.config?.endpoint === 'https://s3.example.com' && r3?.config?.region === 'ap-east-1' && r3?.config?.bucket === 'team-bucket' && r3?.secretSlots?.length === 1 && r3.secretSlots[0].kind === 's3' && !realS3.body.includes('qa-secret-key-456') && !realS3.body.includes('AKIA-QA-123'), realS3.body.slice(0, 240))
+
+    const patchDav = await admin.req('PATCH', `/api/resources/${realS3Id}`, {
+      payload: {
+        config: { protocol: 'webdav', endpoint: 'https://dav.example.com/remote.php/dav/files/team', basePath: '/team/', username: 'qa' },
+        secrets: { storage: { slot: 'storage', kind: 'basic', username: 'qa', password: 'dav-qa-pass' } },
+      },
+    })
+    const pd = parse(patchDav)
+    check('PATCH switches storage pool to WebDAV with basic secret', patchDav.statusCode === 200 && pd.resource?.config?.protocol === 'webdav' && pd.resource?.config?.basePath === '/team' && pd.resource?.secretSlots?.[0]?.kind === 'basic' && !patchDav.body.includes('dav-qa-pass'), patchDav.body.slice(0, 200))
+
+    // Delete reuses existing deletion tests; remove this pool explicitly so cleanup count stays consistent
+    const delReal = await admin.req('DELETE', `/api/resources/${realS3Id}`)
+    check('delete storage pool → 200', delReal.statusCode === 200 && parse(delReal).ok === true)
+    cleanupResourceIds.splice(cleanupResourceIds.indexOf(realS3Id), 1)
+  }
+
+  // =========================================================================
+  section('8. Demo desktop launch & demo terminal session')
   // =========================================================================
   {
     const launch = await member.req('POST', '/api/connect/desktop/res_web01')
@@ -763,7 +869,7 @@ try {
   }
 
   // =========================================================================
-  section('8. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
+  section('9. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
   // =========================================================================
   const fake = await startFakeRustDesk({ targetId: '555000111', password: RD_PASSWORD, hostname: 'fake-rustdesk-host', strictKey: true })
   try {
@@ -1059,7 +1165,7 @@ try {
   }
 
   // =========================================================================
-  section('9. RustDesk direct mode, direct-punch response & relay fallback')
+  section('10. RustDesk direct mode, direct-punch response & relay fallback')
   // =========================================================================
   {
     // ---------------- A. Direct mode: plain TCP straight to the host's direct-access port ----------------
@@ -1229,7 +1335,7 @@ try {
   }
 
   // =========================================================================
-  section('10. Organization: members, groups, invites')
+  section('11. Organization: members, groups, invites')
   // =========================================================================
   {
     const users = await admin.req('GET', '/api/users')
@@ -1277,7 +1383,7 @@ try {
   }
 
   // =========================================================================
-  section('11. Settings, audit trail & session cookie lifecycle')
+  section('12. Settings, audit trail & session cookie lifecycle')
   // =========================================================================
   {
     const get = await admin.req('GET', '/api/settings')

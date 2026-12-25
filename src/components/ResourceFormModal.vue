@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import {
-  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server,
+  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server, HardDrive,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
@@ -9,7 +9,7 @@ import SecretField from '@/components/SecretField.vue'
 import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import type {
-  ResourceDTO, SecretsPayload, ServerConfig, RustDeskMode, RustDeskOverride,
+  ResourceConfig, ResourceDTO, ResourceType, SecretsPayload, ServerConfig, StorageConfig, RustDeskMode, RustDeskOverride,
 } from '@shared/types'
 
 const props = defineProps<{ open: boolean; resource?: ResourceDTO | null }>()
@@ -28,12 +28,26 @@ interface OverrideForm {
 }
 
 interface FormState {
+  type: ResourceType
   name: string
   description: string
   tags: string
   os: string
   address: string
   mac: string
+  storage: {
+    protocol: 's3' | 'webdav'
+    endpoint: string
+    region: string
+    bucket: string
+    basePath: string
+    username: string
+  }
+  store: {
+    accessKeyId: string
+    secretAccessKey: string
+    davPassword: string
+  }
   desktop: {
     enabled: boolean
     id: string
@@ -81,12 +95,15 @@ function emptyOverride(): OverrideForm {
 
 function emptyState(): FormState {
   return {
+    type: 'server',
     name: '',
     description: '',
     tags: '',
     os: '',
     address: '',
     mac: '',
+    storage: { protocol: 's3', endpoint: '', region: 'us-east-1', bucket: '', basePath: '', username: '' },
+    store: { accessKeyId: '', secretAccessKey: '', davPassword: '' },
     desktop: { enabled: true, id: '', mode: 'public', server: '', relay: '', publicKey: '', directHost: '', directPort: '21118', password: '' },
     shell: {
       enabled: false,
@@ -129,7 +146,7 @@ const configuredSlots = computed<Record<string, { slot: string; kind?: string }>
   for (const s of props.resource?.secretSlots || []) out[s.slot] = s
   return out
 })
-const configured = (slot: 'desktop' | 'shell' | 'files') => !!configuredSlots.value[slot]
+const configured = (slot: 'desktop' | 'shell' | 'files' | 'storage') => !!configuredSlots.value[slot]
 
 function overrideFrom(ov?: RustDeskOverride): OverrideForm {
   const o = emptyOverride()
@@ -148,9 +165,20 @@ function overrideFrom(ov?: RustDeskOverride): OverrideForm {
 function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   const s = emptyState()
   if (!r) return s
+  s.type = r.type
   s.name = r.name
   s.description = r.description
   s.tags = (r.tags || []).join(', ')
+  if (r.type === 'storage') {
+    const st = (r.config || {}) as StorageConfig
+    s.storage.protocol = st.protocol === 'webdav' ? 'webdav' : 's3'
+    s.storage.endpoint = st.endpoint || ''
+    s.storage.region = st.region || 'us-east-1'
+    s.storage.bucket = st.bucket || ''
+    s.storage.basePath = st.basePath || ''
+    s.storage.username = st.username || ''
+    return s
+  }
   const cfg = (r.config || {}) as ServerConfig
   s.os = cfg.os || ''
   s.address = cfg.address || ''
@@ -205,12 +233,12 @@ watch(
   { immediate: true },
 )
 
-function secretPlaceholder(slot: 'desktop' | 'shell' | 'files', fallback: string): string {
+function secretPlaceholder(slot: 'desktop' | 'shell' | 'files' | 'storage', fallback: string): string {
   if (isEdit.value && configured(slot)) return '已由保险库托管，留空则保持不变'
   return fallback
 }
 
-function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files'): string {
+function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files' | 'storage'): string {
   const s = configuredSlots.value[slot]
   if (!s) return ''
   return s.kind === 'key' ? '已托管私钥' : '已托管密码'
@@ -236,7 +264,19 @@ function buildOverride(ov: OverrideForm): RustDeskOverride | undefined {
   return Object.keys(out).length ? out : undefined
 }
 
-function buildConfig(): ServerConfig {
+function buildConfig(): ResourceConfig {
+  if (state.type === 'storage') {
+    const st = state.storage
+    const out: StorageConfig = { protocol: st.protocol, endpoint: st.endpoint.trim() }
+    if (st.protocol === 's3') {
+      out.region = st.region.trim() || 'us-east-1'
+      if (st.bucket.trim()) out.bucket = st.bucket.trim()
+    } else {
+      out.basePath = st.basePath.trim() ? '/' + st.basePath.trim().replace(/^\/+|\/+$/g, '') : ''
+      if (st.username.trim()) out.username = st.username.trim()
+    }
+    return out
+  }
   const cfg: ServerConfig = {}
   if (state.os.trim()) cfg.os = state.os.trim()
   if (state.address.trim()) cfg.address = state.address.trim()
@@ -307,6 +347,18 @@ function buildConfig(): ServerConfig {
 
 function buildSecrets(): SecretsPayload {
   const out: SecretsPayload = {}
+  if (state.type === 'storage') {
+    const st = state.storage
+    if (st.protocol === 's3') {
+      const accessKeyId = state.store.accessKeyId.trim()
+      const secretAccessKey = state.store.secretAccessKey.trim()
+      if (accessKeyId && secretAccessKey) out.storage = { slot: 'storage', kind: 's3', accessKeyId, secretAccessKey }
+    } else {
+      const password = state.store.davPassword.trim()
+      if (password) out.storage = { slot: 'storage', kind: 'basic', username: st.username.trim(), password }
+    }
+    return out
+  }
   if (state.desktop.enabled && state.desktop.password.trim()) {
     out.desktop = { slot: 'desktop', value: state.desktop.password.trim() }
   }
@@ -342,6 +394,20 @@ function validate(): string | null {
   if (state.name.trim().length > 60) return '资源名称不能超过 60 个字符'
   if (state.mac.trim() && !/^[0-9a-fA-F]{12}$/.test(state.mac.trim().replace(/[-:.\s]/g, ''))) {
     return 'MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）'
+  }
+  if (state.type === 'storage') {
+    const st = state.storage
+    if (!/^https?:\/\/[^\s]+$/.test(st.endpoint.trim())) return '存储池端点需要是以 http:// 或 https:// 开头的完整地址'
+    if (st.protocol === 's3') {
+      const ak = state.store.accessKeyId.trim()
+      const sk = state.store.secretAccessKey.trim()
+      if ((ak && !sk) || (!ak && sk)) return 'S3 Access Key ID 与 Secret Access Key 需要同时填写'
+      const hasExisting = isEdit.value && configuredSlots.value.storage?.kind === 's3'
+      if (!hasExisting && (!ak || !sk)) return 'S3 存储池需要填写 Access Key ID 与 Secret Access Key'
+    } else if (state.store.davPassword.trim() && !st.username.trim()) {
+      return '填写 WebDAV 密码时请同时填写登录用户名'
+    }
+    return null
   }
   if (!state.desktop.enabled && !state.shell.enabled && !state.files.enabled) {
     return '请至少启用一种会话方式（图形会话 / 命令行 / 文件管理）'
@@ -431,7 +497,7 @@ async function submit() {
     const config = buildConfig()
     const secrets = buildSecrets()
     const payload = {
-      type: 'server',
+      type: state.type,
       name: state.name.trim(),
       description: state.description.trim(),
       tags: state.tags,
@@ -466,8 +532,8 @@ function close() {
   <UiModal
     :open="open"
     size="xl"
-    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : '新建服务器资源'"
-    :description="isEdit ? '凭据留空保持不变' : '按需启用会话方式'"
+    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
+    :description="isEdit ? '凭据留空保持不变' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
     :close-on-backdrop="!saving"
     @update:open="(v) => { if (!v) close() }"
   >
@@ -480,6 +546,15 @@ function close() {
       >
         <AlertCircle :size="16" class="mt-0.5 shrink-0" style="color: var(--red)" />
         <span>{{ formError }}</span>
+      </div>
+
+      <!-- resource type -->
+      <div v-if="!isEdit">
+        <div class="field-label">资源类型</div>
+        <div class="seg-tabs">
+          <button type="button" :class="state.type === 'server' ? 'on' : ''" @click="state.type = 'server'"><Server :size="12" class="mr-1 inline" /> 服务器</button>
+          <button type="button" :class="state.type === 'storage' ? 'on' : ''" @click="state.type = 'storage'"><HardDrive :size="12" class="mr-1 inline" /> 存储池</button>
+        </div>
       </div>
 
       <!-- basic info -->
@@ -498,6 +573,7 @@ function close() {
           <label class="field-label" for="rf-desc">描述</label>
           <input id="rf-desc" v-model="state.description" class="input" placeholder="用途、位置等说明（可选）" maxlength="200" autocomplete="off" />
         </div>
+        <template v-if="state.type === 'server'">
         <div class="form-grid">
           <div>
             <label class="field-label" for="rf-os">操作系统</label>
@@ -513,8 +589,77 @@ function close() {
           <input id="rf-mac" v-model="state.mac" class="input mono" placeholder="AA:BB:CC:DD:EE:FF" maxlength="23" autocomplete="off" spellcheck="false" />
           <div class="field-hint">配置后可在资源详情页发送 WOL 魔术包唤醒主机。</div>
         </div>
+        </template>
       </section>
 
+      <!-- ============================== storage ============================== -->
+      <section v-if="state.type === 'storage'" class="overflow-hidden rounded-2xl border" style="border-color: var(--border); background: var(--surface-2)">
+        <header class="flex items-center gap-3 border-b px-4 py-3" style="border-color: var(--border)">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl" style="background: var(--amber-soft); color: var(--amber)"><HardDrive :size="15" /></span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2 text-[13px] font-bold">
+              <span>存储池</span>
+              <span class="badge badge-amber">S3 / WebDAV</span>
+            </div>
+          </div>
+          <div class="seg-tabs">
+            <button type="button" :class="state.storage.protocol === 's3' ? 'on' : ''" @click="state.storage.protocol = 's3'">S3</button>
+            <button type="button" :class="state.storage.protocol === 'webdav' ? 'on' : ''" @click="state.storage.protocol = 'webdav'">WebDAV</button>
+          </div>
+        </header>
+        <div class="space-y-3.5 p-4">
+          <div>
+            <label class="field-label" for="st-endpoint">服务端点</label>
+            <input id="st-endpoint" v-model="state.storage.endpoint" class="input mono" :placeholder="state.storage.protocol === 's3' ? 'https://s3.us-east-1.amazonaws.com 或 https://minio.internal:9000' : 'https://dav.example.com/remote.php/dav/files/team'" autocomplete="off" spellcheck="false" />
+          </div>
+          <template v-if="state.storage.protocol === 's3'">
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="st-region">Region</label>
+                <input id="st-region" v-model="state.storage.region" class="input mono" placeholder="us-east-1" autocomplete="off" spellcheck="false" />
+              </div>
+              <div>
+                <label class="field-label" for="st-bucket">默认 Bucket（可选）</label>
+                <input id="st-bucket" v-model="state.storage.bucket" class="input mono" placeholder="留空 = 多桶模式" autocomplete="off" spellcheck="false" />
+              </div>
+            </div>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="st-ak">Access Key ID</label>
+                <SecretField v-model="state.store.accessKeyId" :placeholder="isEdit && configured('storage') ? '已由保险库托管，留空则保持不变' : 'Access Key ID'" />
+              </div>
+              <div>
+                <label class="field-label" for="st-sk">Secret Access Key</label>
+                <SecretField v-model="state.store.secretAccessKey" :placeholder="isEdit && configured('storage') ? '已由保险库托管，留空则保持不变' : 'Secret Access Key'" />
+              </div>
+            </div>
+            <div v-if="configured('storage')" class="field-hint flex items-center gap-1 font-semibold" style="color: var(--green)">
+              <LockKeyhole :size="11" /> {{ slotConfiguredLabel('storage') }}
+            </div>
+          </template>
+          <template v-else>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="st-base">根路径（可选）</label>
+                <input id="st-base" v-model="state.storage.basePath" class="input mono" placeholder="/team" autocomplete="off" spellcheck="false" />
+              </div>
+              <div>
+                <label class="field-label" for="st-user">登录用户名（可选）</label>
+                <input id="st-user" v-model="state.storage.username" class="input mono" placeholder="dav-user" autocomplete="off" />
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="st-dp">登录密码（可选）</label>
+              <SecretField v-model="state.store.davPassword" :placeholder="isEdit && configured('storage') ? '已由保险库托管，留空则保持不变' : 'WebDAV 密码或应用专用密码'" />
+              <div v-if="configured('storage')" class="field-hint flex items-center gap-1 font-semibold" style="color: var(--green)">
+                <LockKeyhole :size="11" /> {{ slotConfiguredLabel('storage') }}
+              </div>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <template v-if="state.type === 'server'">
       <!-- ============================== desktop ============================== -->
       <section class="overflow-hidden rounded-2xl border" style="border-color: var(--border); background: var(--surface-2)">
         <header class="flex items-center gap-3 border-b px-4 py-3" style="border-color: var(--border)">
@@ -841,6 +986,7 @@ function close() {
           </template>
         </div>
       </section>
+      </template>
     </form>
 
     <template #footer>

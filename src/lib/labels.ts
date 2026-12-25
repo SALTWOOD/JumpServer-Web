@@ -4,6 +4,7 @@ export type Tone = 'neutral' | 'lime' | 'cyan' | 'amber' | 'red' | 'violet' | 'b
 
 export const TYPE_META: Record<ResourceType, { label: string; tone: Tone; color: string }> = {
   server: { label: '服务器', tone: 'lime', color: 'var(--accent)' },
+  storage: { label: '存储池', tone: 'amber', color: 'var(--amber)' },
 }
 
 export const CHANNEL_META: Record<Channel, { label: string; short: string; tone: Tone }> = {
@@ -88,6 +89,10 @@ export function protocolTone(protocol: string): Tone {
     case 'ssh':
       return 'lime'
     case 'sftp':
+      return 'cyan'
+    case 's3':
+      return 'amber'
+    case 'webdav':
       return 'cyan'
     default:
       return 'neutral'

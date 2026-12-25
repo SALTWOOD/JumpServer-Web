@@ -5,6 +5,7 @@ import { audit, safeError } from '../lib/audit.js'
 import { getResourceRow, parseResourceConfig, userCanAccessChannel } from '../lib/resources.js'
 import { startSession } from '../services/sessions.js'
 import { listFiles, downloadFile, uploadFileToDir, makeDirectory, deletePath, renamePath } from '../services/files.js'
+import { listStorage, storageDownload, storageUpload, storageMkdir, storageDelete, storageRename } from '../services/storage.js'
 import { DEMO_MODE } from '../config.js'
 import type { Channel, DesktopLaunchResult, ServerConfig, SessionUser } from '../../shared/types.js'
 import type { ResourceRow } from '../lib/resources.js'
@@ -177,6 +178,106 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       requireChannel(user, row, 'files')
       await renamePath(row, from, to)
       audit(req, { action: 'files.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `重命名 ${from} → ${to}` })
+      return reply.send({ ok: true })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // 存储池（S3 / WebDAV）
+  // -------------------------------------------------------------------------
+  app.get('/api/storage/:id/list', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { path } = req.query as { path?: string }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      return reply.send(await listStorage(row, path))
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/storage/:id/upload', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { path } = req.query as { path?: string }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      const { filename, buffer } = await readUpload(req)
+      const entry = await storageUpload(row, path || '', filename, buffer)
+      audit(req, { action: 'storage.upload', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `上传对象 ${entry.path}（${entry.size} 字节）` })
+      return reply.send({ entry })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.get('/api/storage/:id/download', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { path, inline } = req.query as { path?: string; inline?: string }
+      if (!path) throw badRequest('缺少 path 参数')
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      const file = await storageDownload(row, path)
+      audit(req, { action: 'storage.download', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `下载对象 ${path}` })
+      reply.header('Content-Type', 'application/octet-stream')
+      reply.header('Content-Disposition', contentDisposition(file.name, inline === '1'))
+      reply.header('Cache-Control', 'no-store')
+      if (file.size !== undefined) reply.header('Content-Length', String(file.size))
+      return reply.send(file.stream)
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/storage/:id/mkdir', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { path } = (req.body || {}) as { path?: string }
+      if (!path) throw badRequest('缺少目录路径')
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      const entry = await storageMkdir(row, path)
+      audit(req, { action: 'storage.mkdir', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `创建目录 ${entry.path}` })
+      return reply.send({ entry })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.delete('/api/storage/:id', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { path, type } = req.query as { path?: string; type?: string }
+      if (!path) throw badRequest('缺少 path 参数')
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      await storageDelete(row, path, type === 'dir')
+      audit(req, { action: 'storage.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除 ${type === 'dir' ? '目录' : '对象'} ${path}` })
+      return reply.send({ ok: true })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/storage/:id/rename', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { from, to, type } = (req.body || {}) as { from?: string; to?: string; type?: string }
+      if (!from || !to) throw badRequest('缺少源路径或目标路径')
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'files')
+      await storageRename(row, from, to, type === 'dir')
+      audit(req, { action: 'storage.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `移动 ${from} → ${to}` })
       return reply.send({ ok: true })
     } catch (err) {
       return replyError(reply, err)

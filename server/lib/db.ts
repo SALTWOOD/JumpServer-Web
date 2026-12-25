@@ -85,7 +85,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS resources (
     id TEXT PRIMARY KEY,
-    type TEXT NOT NULL CHECK (type IN ('server')),
+    type TEXT NOT NULL CHECK (type IN ('server', 'storage')),
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '[]',

@@ -35,6 +35,7 @@ function putSecret(resourceId: string, slot: string, kind: string, payload: unkn
 
 function seedResource(input: {
   id: string
+  type?: string
   name: string
   description: string
   tags: string[]
@@ -45,8 +46,9 @@ function seedResource(input: {
 }): void {
   run(
     `INSERT INTO resources (id, type, name, description, tags, status, is_demo, config, created_by, created_at, updated_at, last_checked_at, last_error)
-     VALUES (?, 'server', ?, ?, ?, ?, 1, ?, 'usr_admin', ?, ?, ?, NULL)`,
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'usr_admin', ?, ?, ?, NULL)`,
     input.id,
+    input.type || 'server',
     input.name,
     input.description,
     JSON.stringify(input.tags),
@@ -86,6 +88,22 @@ const FS_SEEDS: Record<string, Record<string, string>> = {
     '/data/renders/README.md': '# design-gpu-03 渲染输出目录\n\n演示文件系统。\n',
     '/data/renders/aurora/key-visual.png': 'demo-png-placeholder',
     '/data/presets/studio.json': '{ "preset": "studio", "samples": 128 }\n',
+  },
+  res_backup_s3: {
+    '/jump-archive/README.txt': 'Jump 归档池 · 标准存储\n',
+    '/jump-archive/prod-web-01/2026-12-24/db-2026-12-24.sql.gz': 'archive placeholder',
+    '/jump-archive/prod-web-01/2026-12-24/manifest.json': '{\n  "host": "prod-web-01",\n  "snapshot": "2026-12-24T02:00:00Z",\n  "parts": 3\n}\n',
+    '/jump-archive/prod-core-01/2026-12-24/ledger-snapshot.parquet': 'parquet placeholder',
+    '/db-snapshots/orders/2026-12-25/orders-full.sql.gz': 'snapshot placeholder',
+    '/db-snapshots/orders/latest.json': '{\n  "latest": "2026-12-25",\n  "size_gb": 18.4,\n  "retention_days": 35\n}\n',
+    '/web-assets/brand/logo-kit-2026.zip': 'zip placeholder',
+  },
+  res_assets_dav: {
+    '/assets/README.md': '# 设计素材库\n\n品牌与市场活动的原始素材，按项目归档。\n',
+    '/assets/brand/logo-kit-2026.zip': 'zip placeholder',
+    '/assets/brand/color-tokens.json': '{\n  "ink": "#0B0D12",\n  "paper": "#F4F1EA",\n  "signal": "#B8F24A"\n}\n',
+    '/assets/campaigns/aurora/key-visual-v3.psd': 'psd placeholder',
+    '/assets/campaigns/aurora/copy-deck.md': '# Aurora 品牌片文案\n\n让每一次连接，都像本地一样自然。\n',
   },
 }
 
@@ -295,6 +313,30 @@ export function seedDemoWorkspace(): void {
       secrets: [{ slot: 'desktop', kind: 'password', payload: { password: 'demo-gpu-rd-pass' } }],
     })
 
+    seedResource({
+      id: 'res_backup_s3',
+      type: 'storage',
+      name: '备份归档池',
+      description: '跨区域对象存储 · 主机快照与数据库归档',
+      tags: ['存储', 'S3', '备份'],
+      status: 'online',
+      createdDaysAgo: 58,
+      config: { protocol: 's3', endpoint: 'https://s3.qichuan.internal', region: 'cn-east-1', bucket: 'jump-archive', basePath: '' },
+      secrets: [{ slot: 'storage', kind: 's3', payload: { accessKeyId: 'JDEMOACCESSKEY', secretAccessKey: 'demo-secret-key' } }],
+    })
+
+    seedResource({
+      id: 'res_assets_dav',
+      type: 'storage',
+      name: '设计素材库',
+      description: '品牌与市场活动原始素材 · WebDAV',
+      tags: ['存储', 'WebDAV', '素材'],
+      status: 'online',
+      createdDaysAgo: 27,
+      config: { protocol: 'webdav', endpoint: 'https://dav.qichuan.internal', basePath: '/assets', username: 'studio' },
+      secrets: [{ slot: 'storage', kind: 'basic', payload: { username: 'studio', password: 'demo-webdav' } }],
+    })
+
     const grant = (resourceId: string, subjectType: 'group' | 'user', subjectId: string, channels: string[]) => {
       run(
         'INSERT INTO grants (id, resource_id, subject_type, subject_id, channels, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -315,6 +357,10 @@ export function seedDemoWorkspace(): void {
     grant('res_core01', 'group', 'grp_data', ['files'])
     grant('res_gpu03', 'group', 'grp_data', ['files'])
     grant('res_gpu03', 'user', 'usr_chen', ['desktop'])
+    grant('res_backup_s3', 'group', 'grp_ops', ['files'])
+    grant('res_backup_s3', 'user', 'usr_chen', ['files'])
+    grant('res_assets_dav', 'group', 'grp_data', ['files'])
+    grant('res_assets_dav', 'group', 'grp_ext', ['files'])
 
     seedDemoFs()
   })

@@ -1,6 +1,6 @@
 # Jump · Passkey 优先的 Web 跳板控制台
 
-Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（WebAuthn）** 登录，通过浏览器使用服务器的 **RustDesk 图形桌面、SSH / RustDesk 终端、SFTP / RustDesk 文件传输**。所有主机地址、RustDesk ID、中继服务器、Public Key、访问密码与 SSH 私钥全部托管在跳板服务器上，浏览器只与 Jump 通信，**从不接触这些连接信息**。
+Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（WebAuthn）** 登录，通过浏览器使用服务器的 **RustDesk 图形桌面、SSH / RustDesk 终端、SFTP / RustDesk 文件传输**，以及 **存储池（S3 / WebDAV）**、数据库与内网站点。所有主机地址、RustDesk ID、中继服务器、Public Key、访问密码与 SSH 私钥全部托管在跳板服务器上，浏览器只与 Jump 通信，**从不接触这些连接信息**。
 
 - 前端：Vue 3 + TypeScript + Vite + Tailwind CSS v4（shadcn 风格自建设计系统，明/暗主题），图形会话使用 **WebCodecs + Canvas** 解码
 - 后端：Fastify 5 + SQLite（Node 内置 `node:sqlite`）+ WebSocket + 原生连接器（`ssh2` 中继、内置 RustDesk 协议桥接）
@@ -16,7 +16,7 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | --- | --- |
 | 登录 / 初始化 / 邀请 | `/setup` 首次初始化管理员 → `/login` 可发现凭据 Passkey 登录 → 管理员创建邀请链接 `/invite/:token`，受邀人设置姓名并绑定 Passkey |
 | 工作台 | 资源在线状态、7 天会话趋势（图形 / 终端 / 文件）、活跃会话（可结束）、类型分布、最近审计 |
-| 资源 | 仅 **服务器** 一种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；管理员可新建、编辑、健康检查、删除；配置 MAC 地址后支持 **WOL 远程唤醒**；成员只看到已授权通道 |
+| 资源 | 服务器与存储池（S3 / WebDAV）两种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；存储池二选一（S3 或 WebDAV）；管理员可新建、编辑、健康检查、删除；配置 MAC 地址后支持 **WOL 远程唤醒**；成员只看到已授权通道 |
 | 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
 | 会话记录 | 全部活跃/历史会话、时长、通道、协议、客户端 IP；管理员可强制结束任意会话 |
 | 访问控制 | 资源 ×（成员 / 分组）× 通道的授权矩阵，直接授权 ∪ 分组授权，支持逐通道细化 |
@@ -33,6 +33,13 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | `files` 文件管理 | **SFTP**（Jump 经 `ssh2` 中继）· **RustDesk 文件传输**（`FileAction`/`FileResponse` 桥接） | RustDesk 文件传输默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
 
 三类通道彼此独立：一台主机可以只开图形会话，也可以只开 SSH 终端，或任意组合；未配置的通道不会出现在工作台与授权面板中。
+
+### 存储池资源（S3 / WebDAV 二选一）
+
+- 存储池使用唯一的 `files` 通道，共享文件管理界面（上传 / 下载 / 新建目录 / 重命名 / 删除）。
+- **S3**：`endpoint`（兼容 S3 的服务地址）、`region`、可选 `bucket`（配置后仅允许访问该 Bucket，留空为多桶模式）；访问凭据 `accessKeyId` + `secretAccessKey` 必填并加密存入 `storage` 槽位（云厂商临时凭证可加 `sessionToken`）。
+- **WebDAV**：`endpoint`（根地址）、可选 `basePath` 根路径（所有操作限制在其内）与 `username`；密码以 Basic 凭据存入 `storage` 槽位（匿名 WebDAV 可留空）。
+- 所有 S3 / WebDAV 请求由 Jump 后端发起，成员浏览器只与 Jump 通信；路径越界、认证失败与网络错误均返回脱敏错误码（`storage_not_found` / `storage_auth_failed` / `webdav_auth_failed` 等）。
 
 ### RustDesk 连接模式
 
@@ -180,7 +187,7 @@ JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="$(openssl rand -base64 32)" \
 - **会话 Cookie**：`HttpOnly` + `SameSite=Lax`（HTTPS 下 `Secure`），数据库仅保存会话哈希；退出或撤销后立即失效。
 - **CSRF / 跨站**：所有 `POST/PUT/PATCH/DELETE /api/*` 与 WebSocket 升级校验 `Origin` 与请求 Host / `JUMP_PUBLIC_ORIGIN` 一致，跨站请求被拒绝（`403 csrf_origin_mismatch` / WS 4403）。
 - **响应头与错误**：统一发送 CSP、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`；`index.html` 不缓存、带哈希静态资源长期缓存；未预期异常只返回通用 500，不泄露堆栈或内部错误信息，详细错误仅写服务端日志。
-- **凭据保险库**：访问密码、SSH 私钥按资源 × 槽位（`desktop` / `shell` / `files`）以 AES-256-GCM 加密存储；DTO 只返回 `secretSlots.configured` 与更新时间，任何接口都不回传明文。RustDesk 终端/文件传输未单独托管密码时回退使用 `desktop` 槽位。
+- **凭据保险库**：访问密码、SSH 私钥、S3 密钥对 / WebDAV Basic 凭据按资源 × 槽位（`desktop` / `shell` / `files` / `storage`）以 AES-256-GCM 加密存储；DTO 只返回 `secretSlots.configured` 与更新时间，任何接口都不回传明文。RustDesk 终端/文件传输未单独托管密码时回退使用 `desktop` 槽位。
 - **最小权限**：成员看到的资源通道 = 直接授权 ∪ 所属分组授权；成员 DTO 中 `config` 为 `null`，会话描述已脱敏（不含 RustDesk ID、中继地址、Public Key、主机用户名等），`GET /api/resources/:id/sessions` 对成员同样隐藏配置；每个连接入口（REST / WebSocket）在建立任何上游连接前执行通道级校验（`channel_forbidden` / WebSocket 关闭码 4403）。
 - **桥接隔离**：RustDesk 桥接在 Jump 进程内完成，浏览器只接收编码视频帧与脱敏状态消息；输入事件严格校验字段与范围后才转发；上游错误不会原样回显。
 - **审计**：登录、资源变更、授权、会话发起/结束、文件操作、设置修改均写入只追加的 `audit_logs`；审计详情不包含任何连接密钥。
@@ -225,7 +232,7 @@ tests/
 | `pnpm start` | 生产模式（`NODE_ENV=production`，演示模式关闭，端口 3000） |
 | `pnpm start:demo` | 生产构建 + 演示模式（预览用） |
 | `pnpm typecheck` | `vue-tsc --noEmit`，覆盖前端、后端与测试 |
-| `pnpm test` | 运行 250 项端到端检查（隔离临时目录，不污染 `data/`） |
+| `pnpm test` | 运行 273 项端到端检查（隔离临时目录，不污染 `data/`） |
 
 ### 测试覆盖
 
@@ -234,6 +241,7 @@ tests/
 - 健康检查与元信息、Passkey-only 登录面、CSRF、演示登录、登出与会话失效；
 - 资源 CRUD 与校验（仅服务器类型；仅允许 RustDesk / SSH / SFTP；通道可任意组合；`self` 必须有 hbbs；Public Key 必须为 32 字节；旧协议 RDP/Telnet/WebDAV/website 被拒绝）、凭据轮换与零明文泄漏；
 - **WOL 远程唤醒**：MAC 校验与规范化、组播/全零拒绝、无 MAC 与无权限拦截、成员视图隐藏 MAC、真实 UDP 魔术包内容校验、审计记录不含 MAC；
+- **存储池（S3 / WebDAV）**：演示沙箱下的桶列表、前缀列目录、越界拦截、mkdir / 上传 / 下载 / 重命名 / 删除、成员未授权拦截、端点与协议校验、S3 密钥必填与零明文泄漏、存储池 PATCH 切换协议；
 - 成员范围与逐通道授权、WebSocket 未授权拦截、成员视角配置脱敏（列表/详情/会话描述/WS 文本/错误/审计均不含 ID、地址、公钥、密码）；
 - 演示 SFTP 沙箱上传/下载/重命名/删除、演示桌面启动、演示终端；
 - **RustDesk 协议桥接**：hbbs 密钥交换与打洞/中继请求、hbbr 配对、sodium 端到端握手、登录密码哈希、TestDelay 回显、图形会话二进制 VP9 帧与鼠标/键盘/滚轮/刷新事件转发、错误密码与公钥不匹配的脱敏错误、RustDesk 终端（zstd 压缩输出、resize）、RustDesk 文件传输（列目录、下载、上传含多分块、同目录重命名、跨目录拒绝、删除文件/目录）；

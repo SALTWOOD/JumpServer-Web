@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft, ArrowUpRight, Monitor, Terminal, FolderOpen, Lock, ShieldCheck,
-  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot, Power,
+  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot, Power, HardDrive,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -171,6 +171,20 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
   if (!r || !r.config) return []
   const rows: { label: string; value: string; mono?: boolean }[] = []
   const c = r.config as ServerConfig
+  if (r.type === 'storage') {
+    const st = r.config as any
+    rows.push({ label: '存储协议', value: st.protocol === 's3' ? 'S3 对象存储' : 'WebDAV', mono: true })
+    rows.push({ label: '服务端点', value: st.endpoint || '未配置', mono: true })
+    if (st.protocol === 's3') {
+      rows.push({ label: 'Region', value: st.region || 'us-east-1', mono: true })
+      rows.push({ label: '默认 Bucket', value: st.bucket || '未限定（多桶模式）', mono: true })
+    } else {
+      rows.push({ label: '根路径', value: st.basePath || '/', mono: true })
+      if (st.username) rows.push({ label: '登录用户名', value: st.username, mono: true })
+    }
+    rows.push({ label: '访问方式', value: '由跳板后端代理访问，凭据不出后端' })
+    return rows
+  }
   if (c.address) rows.push({ label: '主机地址', value: c.address, mono: true })
   if (c.os) rows.push({ label: '操作系统', value: c.os })
   if (c.mac) rows.push({ label: 'MAC 地址', value: c.mac, mono: true })
@@ -211,8 +225,8 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
   return rows
 })
 
-const slotLabels: Record<string, string> = { desktop: '图形会话密码', shell: '命令行凭据', files: '文件管理凭据' }
-const kindLabels: Record<string, string> = { password: '密码', key: 'SSH 私钥' }
+const slotLabels: Record<string, string> = { desktop: '图形会话密码', shell: '命令行凭据', files: '文件管理凭据', storage: '存储池凭据' }
+const kindLabels: Record<string, string> = { password: '密码', key: 'SSH 私钥', s3: 'S3 密钥对', basic: '用户名 + 密码' }
 
 const allowedCount = computed(() => resource.value?.access.channels.length || 0)
 const totalChannels = computed(() => resource.value?.sessions.length || 0)

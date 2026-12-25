@@ -8,7 +8,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import { CHANNEL_META } from '@/lib/labels'
-import { CHANNEL_DESCRIPTION } from '@shared/types'
+import { CHANNEL_DESCRIPTION, CHANNELS_BY_TYPE } from '@shared/types'
 import { formatRelative } from '@/lib/format'
 import type { Channel, GrantDTO, GroupDTO, ResourceType, UserDTO } from '@shared/types'
 
@@ -16,9 +16,6 @@ const props = defineProps<{ resourceId: string; resourceType: ResourceType }>()
 const emit = defineEmits<{ (e: 'update'): void }>()
 const toast = useToast()
 
-const CHANNELS_BY_TYPE: Record<ResourceType, Channel[]> = {
-  server: ['desktop', 'shell', 'files'],
-}
 const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen }
 
 const grants = ref<GrantDTO[]>([])

@@ -13,7 +13,7 @@ import { toastError, useToast } from '@/lib/toast'
 import { formatBytes, formatRelative, formatDateTime } from '@/lib/format'
 import type { FileListing, ResourceFileEntry } from '@shared/types'
 
-const props = defineProps<{ resourceId: string }>()
+const props = withDefaults(defineProps<{ resourceId: string; kind?: 'files' | 'storage' }>(), { kind: 'files' })
 const toast = useToast()
 
 const listing = ref<FileListing | null>(null)
@@ -30,11 +30,15 @@ const deletingId = ref<string | null>(null)
 const confirmDeleteId = ref<string | null>(null)
 let confirmTimer: number | undefined
 
-const base = computed(() => `/api/files/${encodeURIComponent(props.resourceId)}`)
+const base = computed(() =>
+  props.kind === 'storage' ? `/api/storage/${encodeURIComponent(props.resourceId)}` : `/api/files/${encodeURIComponent(props.resourceId)}`,
+)
 const currentPath = computed(() => listing.value?.path || '/')
-const protocol = computed(() => listing.value?.protocol || 'sftp')
-const canWrite = computed(() => true)
+const protocol = computed(() => listing.value?.protocol || (props.kind === 'storage' ? 's3' : 'sftp'))
+const isS3Root = computed(() => props.kind === 'storage' && protocol.value === 's3' && currentPath.value === '/')
+const canWrite = computed(() => !isS3Root.value)
 const isDemo = computed(() => !!listing.value?.demo)
+const buckets = computed(() => listing.value?.buckets || [])
 
 function pathQuery(path: string, extra = ''): string {
   return `?path=${encodeURIComponent(path)}${extra}`
@@ -86,7 +90,7 @@ async function load(path?: string, opts: { silent?: boolean } = {}) {
 
 onMounted(() => load())
 watch(
-  () => props.resourceId,
+  () => [props.resourceId, props.kind],
   () => {
     rootPath.value = ''
     navigated.value = false
@@ -235,7 +239,7 @@ function joinPath(dir: string, name: string): string {
 
 function openMkdir() {
   if (!canWrite.value) {
-    toast.warning('当前目录不可写入')
+    toast.warning(isS3Root.value ? '请先进入一个 Bucket' : '当前目录不可写入')
     return
   }
   promptMode.value = 'mkdir'
@@ -276,7 +280,7 @@ async function submitPrompt() {
       const idx = e.path.lastIndexOf('/')
       const dir = idx <= 0 ? '/' : e.path.slice(0, idx)
       const to = joinPath(dir, name)
-      await api.post(`${base.value}/rename`, { from: e.path, to })
+      await api.post(`${base.value}/rename`, props.kind === 'storage' ? { from: e.path, to, type: e.type } : { from: e.path, to })
       toast.success(`已重命名为「${name}」`)
     }
     promptMode.value = null
@@ -302,7 +306,8 @@ async function askDelete(e: ResourceFileEntry) {
   confirmDeleteId.value = null
   deletingId.value = key
   try {
-    await api.del(`${base.value}${pathQuery(e.path)}`)
+    const extra = props.kind === 'storage' && e.type === 'dir' ? '&type=dir' : ''
+    await api.del(`${base.value}${pathQuery(e.path, extra)}`)
     toast.success(e.type === 'dir' ? `已删除目录「${e.name}」` : `已删除文件「${e.name}」`)
     await load(currentPath.value, { silent: true })
   } catch (err) {
@@ -333,8 +338,11 @@ function iconColor(e: ResourceFileEntry): string {
 }
 
 const entryKey = (e: ResourceFileEntry) => e.path
-const folders = computed(() => (listing.value?.entries || []).filter((e) => e.type === 'dir'))
-const files = computed(() => (listing.value?.entries || []).filter((e) => e.type === 'file'))
+const folders = computed<ResourceFileEntry[]>(() => {
+  if (isS3Root.value) return buckets.value.map((b) => ({ name: b.name, path: `/${b.name}`, type: 'dir' as const, size: 0 }))
+  return (listing.value?.entries || []).filter((e) => e.type === 'dir')
+})
+const files = computed(() => (isS3Root.value ? [] : (listing.value?.entries || []).filter((e) => e.type === 'file')))
 
 function onPageKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && previewOpen.value) closePreview()
@@ -363,8 +371,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
         </template>
       </div>
 
-      <ProtocolBadge :protocol="protocol" :protocol-label="protocol === 'sftp' ? 'SFTP' : protocol === 'rustdesk' ? 'RustDesk 文件' : protocol.toUpperCase()" :channel="'files'" />
-      <span v-if="isDemo" class="badge badge-amber" style="height: 22px">演示文件系统</span>
+      <ProtocolBadge :protocol="protocol" :protocol-label="protocol === 'sftp' ? 'SFTP' : protocol === 'rustdesk' ? 'RustDesk 文件' : protocol === 's3' ? 'S3' : protocol === 'webdav' ? 'WebDAV' : protocol.toUpperCase()" :channel="'files'" />
+      <span v-if="isDemo" class="badge badge-amber" style="height: 22px">演示{{ props.kind === 'storage' ? '存储池' : '文件系统' }}</span>
 
       <div class="flex items-center gap-1.5">
         <button class="btn btn-sm" :disabled="!canWrite" title="新建目录" @click="openMkdir"><FolderPlus :size="13" /> 新建目录</button>
@@ -431,7 +439,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
 
         <!-- Empty directory -->
         <EmptyState
-          v-if="!listing?.entries.length && !loading"
+          v-if="!listing?.entries.length && !buckets.length && !loading"
           :icon="FolderOpen"
           :title="'这个目录还是空的'"
           :description="canWrite ? '拖拽文件到此处，或点击「上传」。' : '当前目录不可写入。'"
@@ -465,18 +473,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
                   <td>
                     <div class="flex items-center justify-end gap-0.5" @click.stop>
                       <button class="btn btn-ghost btn-icon btn-sm" title="打开目录" @click="openEntry(e)"><FolderOpen :size="14" /></button>
-                      <button class="btn btn-ghost btn-icon btn-sm" title="重命名" @click="openRename(e)"><Pencil :size="13" /></button>
-                      <button
-                        class="btn btn-sm"
-                        :class="confirmDeleteId === entryKey(e) ? 'btn-danger' : 'btn-ghost btn-icon'"
-                        :disabled="deletingId === entryKey(e)"
-                        :title="'删除目录'"
-                        @click="askDelete(e)"
-                      >
-                        <Loader2 v-if="deletingId === entryKey(e)" :size="13" class="animate-spin" />
-                        <Trash2 v-else :size="13" />
-                        <span v-if="confirmDeleteId === entryKey(e)">确认删除？</span>
-                      </button>
+                      <template v-if="!isS3Root">
+                        <button class="btn btn-ghost btn-icon btn-sm" title="重命名" @click="openRename(e)"><Pencil :size="13" /></button>
+                        <button
+                          class="btn btn-sm"
+                          :class="confirmDeleteId === entryKey(e) ? 'btn-danger' : 'btn-ghost btn-icon'"
+                          :disabled="deletingId === entryKey(e)"
+                          :title="'删除目录'"
+                          @click="askDelete(e)"
+                        >
+                          <Loader2 v-if="deletingId === entryKey(e)" :size="13" class="animate-spin" />
+                          <Trash2 v-else :size="13" />
+                          <span v-if="confirmDeleteId === entryKey(e)">确认删除？</span>
+                        </button>
+                      </template>
                     </div>
                   </td>
                 </tr>
@@ -522,7 +532,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
 
           <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-3">
             <span>共 {{ folders.length }} 个目录、{{ files.length }} 个文件{{ loading ? ' · 正在刷新…' : '' }}</span>
-            <span>{{ isDemo ? '演示沙箱' : protocol === 'rustdesk' ? 'RustDesk 文件传输' : 'SFTP' }} · 双击下载</span>
+            <span>{{ isDemo ? '演示沙箱' : protocol === 'rustdesk' ? 'RustDesk 文件传输' : protocol === 's3' ? 'S3 对象存储' : protocol === 'webdav' ? 'WebDAV 存储池' : 'SFTP' }} · 双击下载</span>
           </div>
         </div>
       </template>

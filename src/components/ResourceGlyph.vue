@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Server } from 'lucide-vue-next'
+import { Server, HardDrive } from 'lucide-vue-next'
 import type { ResourceType } from '@shared/types'
 import { TYPE_META } from '@/lib/labels'
 
 const props = withDefaults(defineProps<{ type: ResourceType; size?: number; iconSize?: number }>(), { size: 38 })
-const icons: Record<ResourceType, any> = { server: Server }
+const icons: Record<ResourceType, any> = { server: Server, storage: HardDrive }
 const meta = computed(() => TYPE_META[props.type])
 const icon = computed(() => icons[props.type] || Server)
 </script>

@@ -34,9 +34,9 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const isAdmin = user.role === 'admin'
-      const rows = all<any>("SELECT * FROM resources WHERE type = 'server' ORDER BY updated_at DESC")
+      const rows = all<any>('SELECT * FROM resources ORDER BY updated_at DESC')
       const accessibleRows = rows.filter((r) => getEffectiveAccess(user, r).channels.length > 0)
-      const byType: Record<ResourceType, number> = { server: 0 }
+      const byType: Record<ResourceType, number> = { server: 0, storage: 0 }
       for (const r of accessibleRows) byType[r.type as ResourceType] = (byType[r.type as ResourceType] || 0) + 1
       const countStatus = (list: any[], s: string) => list.filter((r) => r.status === s).length
       const scopeRows = isAdmin ? rows : accessibleRows

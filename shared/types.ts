@@ -1,4 +1,4 @@
-export type ResourceType = 'server'
+export type ResourceType = 'server' | 'storage'
 export type ResourceStatus = 'online' | 'offline' | 'maintenance' | 'unknown'
 export type Channel = 'desktop' | 'shell' | 'files'
 export type UserRole = 'admin' | 'member'
@@ -8,10 +8,12 @@ export type AuditStatus = 'success' | 'failed' | 'denied'
 
 export const CHANNELS_BY_TYPE: Record<ResourceType, Channel[]> = {
   server: ['desktop', 'shell', 'files'],
+  storage: ['files'],
 }
 
 export const RESOURCE_TYPE_LABEL: Record<ResourceType, string> = {
   server: '服务器',
+  storage: '存储池',
 }
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
@@ -89,17 +91,35 @@ export interface ServerConfig {
   files?: FilesConfig
 }
 
-export type ResourceConfig = ServerConfig
+/** 存储池：S3 与 WebDAV 二选一。 */
+export interface StorageConfig {
+  protocol: 's3' | 'webdav'
+  endpoint: string
+  /** S3 区域，默认 us-east-1。 */
+  region?: string
+  /** S3 默认/唯一 Bucket；留空为多桶模式。 */
+  bucket?: string
+  /** WebDAV 根路径前缀。 */
+  basePath?: string
+  /** WebDAV 登录用户名（密码存保险库）。 */
+  username?: string
+}
 
-export type SecretSlot = 'desktop' | 'shell' | 'files'
+export type ResourceConfig = ServerConfig | StorageConfig
+
+export type SecretSlot = 'desktop' | 'shell' | 'files' | 'storage'
 
 export interface SecretInput {
   slot: SecretSlot
-  kind?: 'password' | 'key'
+  kind?: 'password' | 'key' | 's3' | 'basic'
   value?: string
   password?: string
   privateKey?: string
   passphrase?: string
+  accessKeyId?: string
+  secretAccessKey?: string
+  sessionToken?: string
+  username?: string
 }
 
 export type SecretsPayload = Partial<Record<SecretSlot, SecretInput>>
@@ -310,11 +330,14 @@ export interface ResourceFileEntry {
   size: number
   modifiedAt?: string | null
   permissions?: string
+  etag?: string
+  storageClass?: string
 }
 
 export interface FileListing {
   path: string
   entries: ResourceFileEntry[]
+  buckets?: { name: string; createdAt?: string }[]
   protocol: string
   demo: boolean
 }

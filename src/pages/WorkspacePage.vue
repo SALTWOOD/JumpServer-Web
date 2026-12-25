@@ -51,11 +51,15 @@ watch(resourceId, load, { immediate: true })
 const meta = computed(() => MODE_META[mode.value])
 const allowed = computed(() => !!resource.value && resource.value.access.channels.includes(meta.value.channel))
 const descriptor = computed(() => resource.value?.sessions.find((s) => s.channel === meta.value.channel) || null)
-const typeAllowed = computed(() => resource.value?.type === 'server' && validMode.value)
+const typeAllowed = computed(() => {
+    const r = resource.value
+    if (!r || !validMode.value) return false
+    return mode.value === 'terminal' ? r.type === 'server' : r.type === 'server' || r.type === 'storage'
+  })
 
 const switchItems = computed(() => {
   const r = resource.value
-  if (!r) return []
+  if (!r || r.type === 'storage') return []
   const out: { mode: Mode; label: string; icon: any; granted: boolean }[] = []
   for (const s of r.sessions) {
     if (s.channel === 'shell') out.push({ mode: 'terminal', label: '终端', icon: Terminal, granted: r.access.channels.includes('shell') })
@@ -177,7 +181,7 @@ function switchMode(m: Mode) {
       <!-- active session -->
       <template v-else>
         <TerminalPane v-if="mode === 'terminal'" :resource-id="resource.id" :resource-name="resource.name" />
-        <FileBrowser v-else :resource-id="resource.id" />
+        <FileBrowser v-else :resource-id="resource.id" :kind="resource.type === 'storage' ? 'storage' : 'files'" />
       </template>
     </div>
   </div>

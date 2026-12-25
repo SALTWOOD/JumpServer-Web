@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Boxes, Radio, Timer, Users, ArrowRight, Plus, Activity, ShieldCheck, Layers, ScrollText,
-  Server, CircleStop, Loader2, RefreshCw, TrendingUp, Monitor, Terminal, FolderOpen,
+  Server, CircleStop, Loader2, RefreshCw, TrendingUp, Monitor, Terminal, FolderOpen, HardDrive,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -67,10 +67,10 @@ const channelRows = computed(() => {
 })
 
 const typeRows = computed(() => {
-  const by = data.value?.resources.byType || ({ server: 0 } as Record<ResourceType, number>)
+  const by = data.value?.resources.byType || ({ server: 0, storage: 0 } as Record<ResourceType, number>)
   const total = Object.values(by).reduce((a, b) => a + b, 0)
-  const icons: Record<ResourceType, any> = { server: Server }
-  return (['server'] as ResourceType[]).map((t) => ({
+  const icons: Record<ResourceType, any> = { server: Server, storage: HardDrive }
+  return (['server', 'storage'] as ResourceType[]).map((t) => ({
     type: t,
     label: TYPE_META[t].label,
     count: by[t] || 0,

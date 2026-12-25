@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Search, Plus, Pencil, Trash2, Activity, ArrowRight, MoreHorizontal, RefreshCw, Boxes,
-  ShieldCheck, Loader2, AlertTriangle, Lock, X, Server,
+  ShieldCheck, Loader2, AlertTriangle, Lock, X, Server, HardDrive,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -40,12 +40,13 @@ const deleteBusy = ref(false)
 const typeTabs: { value: 'all' | ResourceType; label: string; icon: any }[] = [
   { value: 'all', label: '全部', icon: Boxes },
   { value: 'server', label: '服务器', icon: Server },
+  { value: 'storage', label: '存储池', icon: HardDrive },
 ]
 
 const visible = computed(() => (isAdmin.value ? all.value : all.value.filter((r) => r.access.channels.length > 0)))
 
 const counts = computed(() => {
-  const base: Record<string, number> = { all: visible.value.length, server: 0 }
+  const base: Record<string, number> = { all: visible.value.length, server: 0, storage: 0 }
   for (const r of visible.value) base[r.type] = (base[r.type] || 0) + 1
   return base
 })
@@ -151,7 +152,7 @@ function open(r: ResourceDTO) {
 function channelSummary(r: ResourceDTO): Channel[] {
   return r.access.channels
 }
-const channelsOfType: Record<ResourceType, Channel[]> = { server: ['desktop', 'shell', 'files'] }
+const channelsOfType: Record<ResourceType, Channel[]> = { server: ['desktop', 'shell', 'files'], storage: ['files'] }
 
 function clearFilters() {
   search.value = ''
@@ -167,7 +168,7 @@ function clearFilters() {
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Resource Catalog</div>
         <h1 class="page-title">资源</h1>
         <p class="page-sub">
-          {{ isAdmin ? '管理服务器与 RustDesk / SSH / SFTP 会话通道' : '已授权给你的资源' }}
+          {{ isAdmin ? '管理服务器、存储池与 RustDesk / SSH / SFTP / S3 / WebDAV 通道' : '已授权给你的资源' }}
         </p>
       </div>
       <div class="flex items-center gap-2">
@@ -219,7 +220,7 @@ function clearFilters() {
       v-else-if="!filtered.length"
       :icon="Boxes"
       :title="visible.length ? '没有符合筛选条件的资源' : isAdmin ? '还没有任何资源' : '还没有可访问的资源'"
-      :description="visible.length ? '请调整筛选条件。' : isAdmin ? '创建第一台服务器资源。' : '请联系管理员授权。'"
+      :description="visible.length ? '请调整筛选条件。' : isAdmin ? '创建第一项资源。' : '请联系管理员授权。'"
     >
       <button v-if="visible.length" class="btn" @click="clearFilters"><X :size="14" /> 清空筛选</button>
       <button v-else-if="isAdmin" class="btn btn-primary" @click="openCreate"><Plus :size="15" /> 新建资源</button>
