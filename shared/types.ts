@@ -1,6 +1,6 @@
-export type ResourceType = 'server' | 'storage'
+export type ResourceType = 'server' | 'storage' | 'database'
 export type ResourceStatus = 'online' | 'offline' | 'maintenance' | 'unknown'
-export type Channel = 'desktop' | 'shell' | 'files'
+export type Channel = 'desktop' | 'shell' | 'files' | 'sql'
 export type UserRole = 'admin' | 'member'
 export type UserStatus = 'active' | 'disabled'
 export type AuditCategory = 'auth' | 'resource' | 'access' | 'session' | 'vault' | 'system'
@@ -9,23 +9,27 @@ export type AuditStatus = 'success' | 'failed' | 'denied'
 export const CHANNELS_BY_TYPE: Record<ResourceType, Channel[]> = {
   server: ['desktop', 'shell', 'files'],
   storage: ['files'],
+  database: ['sql'],
 }
 
 export const RESOURCE_TYPE_LABEL: Record<ResourceType, string> = {
   server: '服务器',
   storage: '存储池',
+  database: '数据库',
 }
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
   desktop: '图形会话',
   shell: '命令行',
   files: '文件管理',
+  sql: 'SQL 控制台',
 }
 
 export const CHANNEL_DESCRIPTION: Record<Channel, string> = {
   desktop: 'RustDesk 远程桌面',
   shell: 'SSH 或 RustDesk 终端',
   files: 'SFTP 或 RustDesk 文件传输',
+  sql: '可视化编辑数据表与 SQL 命令行',
 }
 
 /** 官方公共服务器 / 自建 hbbs / 明文直连。 */
@@ -105,9 +109,19 @@ export interface StorageConfig {
   username?: string
 }
 
-export type ResourceConfig = ServerConfig | StorageConfig
+/** 数据库：MySQL 协议。 */
+export interface DatabaseConfig {
+  protocol: 'mysql'
+  host: string
+  port: number
+  username: string
+  database?: string
+  ssl?: boolean
+}
 
-export type SecretSlot = 'desktop' | 'shell' | 'files' | 'storage'
+export type ResourceConfig = ServerConfig | StorageConfig | DatabaseConfig
+
+export type SecretSlot = 'desktop' | 'shell' | 'files' | 'storage' | 'database'
 
 export interface SecretInput {
   slot: SecretSlot
@@ -340,6 +354,56 @@ export interface FileListing {
   buckets?: { name: string; createdAt?: string }[]
   protocol: string
   demo: boolean
+}
+
+export interface DatabaseColumn {
+  name: string
+  type: string
+  nullable: boolean
+  key?: string
+  defaultValue?: string | null
+  extra?: string
+}
+
+export interface DatabaseTable {
+  name: string
+  columns: DatabaseColumn[]
+  rowEstimate?: number
+}
+
+export interface DatabaseSchema {
+  database: string
+  tables: DatabaseTable[]
+  databases?: string[]
+}
+
+export interface QueryResult {
+  columns: string[]
+  rows: (string | number | null)[][]
+  rowCount: number
+  affectedRows?: number
+  insertId?: number | null
+  durationMs: number
+  command: string
+  message?: string
+}
+
+/** 可视化编辑：分页查询到的数据表内容。 */
+export interface TableRows {
+  database: string
+  table: string
+  columns: DatabaseColumn[]
+  primaryKey: string[]
+  rows: (string | number | null)[][]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface RowMutationResult {
+  affectedRows: number
+  insertId?: number | null
+  message?: string
 }
 
 export interface ApiErrorShape {

@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { DATA_DIR } from '../config.js'
 import { get, nowIso, run, setSetting, tx, all } from './db.js'
 import { encryptSecret, randomId, randomToken } from './crypto.js'
 
@@ -130,6 +134,104 @@ function seedDemoFs(): void {
         run("INSERT OR IGNORE INTO demo_fs (resource_id, path, type, size, content, modified_at) VALUES (?, ?, 'dir', 0, NULL, ?)", resourceId, cur, iso(30 * DAY))
       }
     }
+  }
+}
+
+function seedDemoDatabases(): void {
+  const orderFile = path.join(DATA_DIR, 'demo-db-res_order_db.sqlite')
+  if (!fs.existsSync(orderFile)) {
+    const d = new DatabaseSync(orderFile)
+    d.exec(`
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, tier TEXT, city TEXT, created_at TEXT);
+      CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT UNIQUE, name TEXT, category TEXT, price REAL, stock INTEGER);
+      CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, total REAL, channel TEXT, created_at TEXT);
+      CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER, product_id INTEGER, quantity INTEGER, unit_price REAL);
+    `)
+    const customers = [
+      [1001, '顾清和', 'gu@example.com', 'gold', '上海', '2025-03-11'],
+      [1002, '宋知微', 'song@example.com', 'silver', '杭州', '2025-05-02'],
+      [1003, '陆星野', 'lu@example.com', 'gold', '北京', '2025-06-18'],
+      [1004, '温以宁', 'wen@example.com', 'regular', '成都', '2025-08-09'],
+      [1005, '江屿', 'jiang@example.com', 'silver', '深圳', '2025-09-21'],
+      [1006, '许嘉树', 'xu@example.com', 'regular', '南京', '2026-01-07'],
+      [1007, '沈听澜', 'shen@example.com', 'gold', '上海', '2026-02-14'],
+      [1008, '周予', 'zhou@example.com', 'regular', '武汉', '2026-04-03'],
+      [1009, '林晚', 'lin@example.com', 'silver', '广州', '2026-05-19'],
+      [1010, '裴照', 'pei@example.com', 'regular', '苏州', '2026-06-28'],
+      [1011, '叶初', 'ye@example.com', 'gold', '北京', '2026-08-12'],
+      [1012, '秦川', 'qin@example.com', 'silver', '西安', '2026-10-01'],
+    ]
+    const products = [
+      [2001, 'SKU-AX-001', 'Aurora 降噪耳机', '数码', 1299.0, 142],
+      [2002, 'SKU-AX-002', 'Aurora 便携音箱', '数码', 599.0, 86],
+      [2003, 'SKU-NB-010', 'Nebula 机械键盘', '数码', 749.0, 64],
+      [2004, 'SKU-NB-011', 'Nebula 4K 显示器', '数码', 3299.0, 21],
+      [2005, 'SKU-HM-020', '晨雾香薰机', '家居', 329.0, 230],
+      [2006, 'SKU-HM-021', '晨雾亚麻四件套', '家居', 899.0, 78],
+      [2007, 'SKU-HM-022', '极简台灯 Pro', '家居', 469.0, 95],
+      [2008, 'SKU-LF-030', '城市通勤双肩包', '生活', 459.0, 180],
+      [2009, 'SKU-LF-031', '温度显示保温杯', '生活', 189.0, 420],
+      [2010, 'SKU-LF-032', '旅行收纳套装', '生活', 259.0, 155],
+    ]
+    const insC = d.prepare('INSERT INTO customers VALUES (?, ?, ?, ?, ?, ?)')
+    customers.forEach((c) => insC.run(...c))
+    const insP = d.prepare('INSERT INTO products VALUES (?, ?, ?, ?, ?, ?)')
+    products.forEach((p) => insP.run(...p))
+    const insO = d.prepare('INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)')
+    const insI = d.prepare('INSERT INTO order_items VALUES (?, ?, ?, ?, ?)')
+    const statuses = ['paid', 'shipped', 'completed', 'completed', 'completed', 'refunded', 'paid', 'pending']
+    const channels = ['app', 'wechat', 'web', 'web', 'app']
+    let itemId = 1
+    for (let i = 0; i < 28; i++) {
+      const orderId = 8801 + i
+      const customer = customers[(i * 5 + 3) % customers.length][0] as number
+      const status = statuses[i % statuses.length] as string
+      const channel = channels[i % channels.length] as string
+      const p1 = products[(i * 3) % products.length]
+      const p2 = products[(i * 7 + 2) % products.length]
+      const q1 = 1 + (i % 2)
+      const q2 = i % 4 === 0 ? 1 : 0
+      const total = Number(((p1[4] as number) * q1 + (q2 ? (p2[4] as number) * q2 : 0)).toFixed(2))
+      const day = 26 - (i % 26)
+      const createdAt = `2026-12-${String(day).padStart(2, '0')} ${String(9 + (i % 11)).padStart(2, '0')}:${String((i * 13) % 60).padStart(2, '0')}:00`
+      insO.run(orderId, customer, status, total, channel, createdAt)
+      insI.run(itemId++, orderId, p1[0], q1, p1[4])
+      if (q2) insI.run(itemId++, orderId, p2[0], q2, p2[4])
+    }
+    d.close()
+  }
+
+  const analyticsFile = path.join(DATA_DIR, 'demo-db-res_analytics_db.sqlite')
+  if (!fs.existsSync(analyticsFile)) {
+    const d = new DatabaseSync(analyticsFile)
+    d.exec(`
+      CREATE TABLE campaigns (id INTEGER PRIMARY KEY, name TEXT, channel TEXT, budget REAL, spend REAL, impressions INTEGER, clicks INTEGER, conversions INTEGER, start_date TEXT);
+      CREATE TABLE daily_metrics (day TEXT PRIMARY KEY, active_users INTEGER, new_users INTEGER, orders INTEGER, revenue REAL);
+      CREATE TABLE channels (code TEXT PRIMARY KEY, name TEXT, owner TEXT);
+    `)
+    const insCamp = d.prepare('INSERT INTO campaigns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    insCamp.run(1, 'Aurora 品牌片首发', '品牌广告', 480000, 389200, 12800000, 384000, 7420, '2026-11-20')
+    insCamp.run(2, '冬季焕新季', '信息流', 260000, 248900, 8640000, 291300, 6980, '2026-12-01')
+    insCamp.run(3, 'Nebula 新品预约', '搜索', 180000, 161400, 2180000, 142600, 5310, '2026-12-05')
+    insCamp.run(4, '老客回流计划', '私域', 90000, 71400, 860000, 59400, 3120, '2026-12-10')
+    insCamp.run(5, '年末礼赠企划', '内容种草', 220000, 183100, 5220000, 208800, 4260, '2026-12-12')
+    const insCh = d.prepare('INSERT INTO channels VALUES (?, ?, ?)')
+    insCh.run('app', '自有 App', '增长一组')
+    insCh.run('wechat', '微信小程序', '增长一组')
+    insCh.run('web', 'Web 商城', '增长二组')
+    const insM = d.prepare('INSERT INTO daily_metrics VALUES (?, ?, ?, ?, ?)')
+    const base = new Date(Date.parse('2026-12-25T00:00:00Z'))
+    for (let ago = 29; ago >= 0; ago--) {
+      const day = new Date(base.getTime() - ago * DAY).toISOString().slice(0, 10)
+      const wave = Math.sin((29 - ago) / 3.1) * 1400 + (29 - ago) * 190
+      const spike = ago === 3 ? 5200 : ago === 10 ? 2800 : 0
+      const active = Math.round(28200 + wave + spike + ((ago * 379) % 1300))
+      const neu = Math.round(1480 + Math.sin(ago / 2.2) * 260 + ((ago * 173) % 310))
+      const orders = Math.round(active * 0.068 + ((ago * 53) % 130))
+      const revenue = Number((orders * (428 + ((ago * 37) % 85))).toFixed(2))
+      insM.run(day, active, neu, orders, revenue)
+    }
+    d.close()
   }
 }
 
@@ -314,6 +416,30 @@ export function seedDemoWorkspace(): void {
     })
 
     seedResource({
+      id: 'res_order_db',
+      type: 'database',
+      name: 'orders-mysql',
+      description: '订单主库 · MySQL 8.0 · 只读审计已开启',
+      tags: ['数据库', 'MySQL', '订单'],
+      status: 'online',
+      createdDaysAgo: 52,
+      config: { protocol: 'mysql', host: '10.24.9.31', port: 3306, username: 'jump_ops', database: 'shop', ssl: false },
+      secrets: [{ slot: 'database', kind: 'password', payload: { password: 'demo-mysql' } }],
+    })
+
+    seedResource({
+      id: 'res_analytics_db',
+      type: 'database',
+      name: 'analytics-mysql',
+      description: '增长分析仓 · MySQL 8.0',
+      tags: ['数据库', 'MySQL', '分析'],
+      status: 'maintenance',
+      createdDaysAgo: 16,
+      config: { protocol: 'mysql', host: '10.24.9.42', port: 3306, username: 'jump_analyst', database: 'analytics', ssl: true },
+      secrets: [{ slot: 'database', kind: 'password', payload: { password: 'demo-mysql' } }],
+    })
+
+    seedResource({
       id: 'res_backup_s3',
       type: 'storage',
       name: '备份归档池',
@@ -361,8 +487,11 @@ export function seedDemoWorkspace(): void {
     grant('res_backup_s3', 'user', 'usr_chen', ['files'])
     grant('res_assets_dav', 'group', 'grp_data', ['files'])
     grant('res_assets_dav', 'group', 'grp_ext', ['files'])
+    grant('res_order_db', 'group', 'grp_data', ['sql'])
+    grant('res_analytics_db', 'group', 'grp_data', ['sql'])
 
     seedDemoFs()
+    seedDemoDatabases()
   })
 
   seedHistory()

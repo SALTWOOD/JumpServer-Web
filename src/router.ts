@@ -24,7 +24,7 @@ const routes: RouteRecordRaw[] = [
     ],
   },
   {
-    path: '/workspace/:id/:mode(terminal|files)',
+    path: '/workspace/:id/:mode(terminal|files|sql)',
     name: 'workspace',
     component: () => import('./pages/WorkspacePage.vue'),
     meta: { requiresAuth: true, title: '会话工作区' },

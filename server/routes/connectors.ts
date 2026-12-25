@@ -6,8 +6,9 @@ import { getResourceRow, parseResourceConfig, userCanAccessChannel } from '../li
 import { startSession } from '../services/sessions.js'
 import { listFiles, downloadFile, uploadFileToDir, makeDirectory, deletePath, renamePath } from '../services/files.js'
 import { listStorage, storageDownload, storageUpload, storageMkdir, storageDelete, storageRename } from '../services/storage.js'
+import { getDatabaseSchema, executeQuery, getTableRows, insertTableRow, updateTableRow, deleteTableRow } from '../services/database.js'
 import { DEMO_MODE } from '../config.js'
-import type { Channel, DesktopLaunchResult, ServerConfig, SessionUser } from '../../shared/types.js'
+import type { Channel, DatabaseConfig, DesktopLaunchResult, QueryResult, ServerConfig, SessionUser } from '../../shared/types.js'
 import type { ResourceRow } from '../lib/resources.js'
 
 function requireChannel(user: SessionUser, row: ResourceRow, channel: Channel): void {
@@ -279,6 +280,132 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       await storageRename(row, from, to, type === 'dir')
       audit(req, { action: 'storage.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `移动 ${from} → ${to}` })
       return reply.send({ ok: true })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // 数据库（MySQL · SQL 命令行 + 可视化编辑）
+  // -------------------------------------------------------------------------
+  const dbName = (value: unknown): string | undefined => {
+    if (value === undefined || value === null || value === '') return undefined
+    const name = String(value)
+    if (!/^[\w$-]{1,64}$/.test(name)) throw badRequest('数据库名称不合法')
+    return name
+  }
+  const tableName = (value: unknown): string => {
+    const name = String(value || '').trim()
+    if (!name || name.length > 128 || /[\u0000-\u001f]/.test(name)) throw badRequest('数据表名称无效')
+    return name
+  }
+  const positiveInt = (value: unknown, fallback: number, max: number): number => {
+    const n = Number(value)
+    if (!Number.isFinite(n) || n < 0) return fallback
+    return Math.min(max, Math.floor(n))
+  }
+
+  app.get('/api/db/:id/schema', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { database } = req.query as { database?: string }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      return reply.send(await getDatabaseSchema(row, dbName(database)))
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/db/:id/query', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const { sql, database } = (req.body || {}) as { sql?: string; database?: string }
+      if (!sql || !String(sql).trim()) throw badRequest('请输入 SQL 语句')
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      const results: QueryResult[] = await executeQuery(row, String(sql), dbName(database))
+      const last = results[results.length - 1]
+      const totalRows = results.reduce((a, r) => a + r.rowCount, 0)
+      const totalMs = Math.round(results.reduce((a, r) => a + r.durationMs, 0))
+      audit(req, {
+        action: 'db.query',
+        category: 'session',
+        targetType: 'resource',
+        targetId: row.id,
+        targetName: row.name,
+        detail: `执行 ${last?.command || 'SQL'} · ${totalRows > 0 ? `返回 ${totalRows} 行` : `影响 ${results.reduce((a, r) => a + (r.affectedRows || 0), 0)} 行`} · ${totalMs}ms`,
+      })
+      return reply.send({ results, database: database || (parseResourceConfig(row) as DatabaseConfig).database || '' })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.get('/api/db/:id/rows', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const q = req.query as { table?: string; database?: string; limit?: string; offset?: string }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      const table = tableName(q.table)
+      const data = await getTableRows(row, table, {
+        database: dbName(q.database),
+        limit: positiveInt(q.limit, 50, 200) || 50,
+        offset: positiveInt(q.offset, 0, 10_000_000),
+      })
+      return reply.send(data)
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/db/:id/rows', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const body = (req.body || {}) as { table?: string; database?: string; values?: Record<string, unknown> }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      const table = tableName(body.table)
+      const result = await insertTableRow(row, table, body.values, dbName(body.database))
+      audit(req, { action: 'db.row.insert', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `新增数据行 · 表 ${table} · ${result.affectedRows} 行` })
+      return reply.send(result)
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.patch('/api/db/:id/rows', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown>; values?: Record<string, unknown> }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      const table = tableName(body.table)
+      const result = await updateTableRow(row, table, body.pk, body.values, dbName(body.database))
+      audit(req, { action: 'db.row.update', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `更新数据行 · 表 ${table} · ${result.affectedRows} 行` })
+      return reply.send(result)
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/db/:id/rows/delete', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown> }
+      const row = getResourceRow(id)
+      requireChannel(user, row, 'sql')
+      const table = tableName(body.table)
+      const result = await deleteTableRow(row, table, body.pk, dbName(body.database))
+      audit(req, { action: 'db.row.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除数据行 · 表 ${table} · ${result.affectedRows} 行` })
+      return reply.send(result)
     } catch (err) {
       return replyError(reply, err)
     }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  UserPlus, UserRound, UsersRound, Pencil, Trash2, Loader2, ShieldCheck, Lock, X, Check, AlertCircle, Monitor, Terminal, FolderOpen,
+  UserPlus, UserRound, UsersRound, Pencil, Trash2, Loader2, ShieldCheck, Lock, X, Check, AlertCircle, Monitor, Terminal, FolderOpen, Database,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
@@ -16,7 +16,7 @@ const props = defineProps<{ resourceId: string; resourceType: ResourceType }>()
 const emit = defineEmits<{ (e: 'update'): void }>()
 const toast = useToast()
 
-const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen }
+const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
 
 const grants = ref<GrantDTO[]>([])
 const users = ref<UserDTO[]>([])

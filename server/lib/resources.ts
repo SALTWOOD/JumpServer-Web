@@ -1,6 +1,7 @@
 import {
   CHANNELS_BY_TYPE,
   type Channel,
+  type DatabaseConfig,
   type ResourceAccessInfo,
   type ResourceConfig,
   type ResourceDTO,
@@ -68,6 +69,20 @@ function rustDeskSummary(cfg: ServerConfig, channel: 'shell' | 'files', kind: 't
 export function describeSessions(row: ResourceRow, redact = false): SessionDescriptor[] {
   const cfg = parseResourceConfig(row) as ServerConfig
   const out: SessionDescriptor[] = []
+
+  if (row.type === 'database') {
+    const db = cfg as unknown as DatabaseConfig
+    return [
+      {
+        channel: 'sql',
+        protocol: 'mysql',
+        protocolLabel: 'MySQL',
+        title: 'SQL 控制台',
+        summary: redact ? 'MySQL 数据库' : `${db.username}@${db.host}:${db.port || 3306}${db.database ? `/${db.database}` : ''}`,
+        detail: redact ? '经后端代理' : `可视化编辑与 SQL 命令行${db.ssl ? ' · SSL' : ''}`,
+      },
+    ]
+  }
 
   if (row.type === 'storage') {
     const st = cfg as unknown as StorageConfig

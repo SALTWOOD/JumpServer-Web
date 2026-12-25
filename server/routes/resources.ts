@@ -18,6 +18,7 @@ import { DIRECT_ACCESS_PORT, normalizeServerConfig, parseAddress, resolveRustDes
 import { normalizeMac, sendWakeOnLan } from '../services/wol.js'
 import type {
   AuditDTO,
+  DatabaseConfig,
   FilesConfig,
   ResourceConfig,
   ResourceType,
@@ -29,7 +30,7 @@ import type {
   StorageConfig,
 } from '../../shared/types.js'
 
-const TYPES: ResourceType[] = ['server', 'storage']
+const TYPES: ResourceType[] = ['server', 'storage', 'database']
 
 function str(v: unknown): string {
   return v === undefined || v === null ? '' : String(v).trim()
@@ -44,6 +45,7 @@ function portNum(v: unknown, fallback: number): number {
 function allowedSlots(type: ResourceType): SecretSlot[] {
   if (type === 'server') return ['desktop', 'shell', 'files']
   if (type === 'storage') return ['storage']
+  if (type === 'database') return ['database']
   return []
 }
 
@@ -262,8 +264,27 @@ function normalizeStorage(input: any): StorageConfig {
   return out
 }
 
+function normalizeDatabase(input: any): DatabaseConfig {
+  const raw = input || {}
+  if (str(raw.protocol) && str(raw.protocol) !== 'mysql') throw badRequest('数据库资源仅支持 MySQL 协议')
+  const host = str(raw.host)
+  const username = str(raw.username)
+  if (!host) throw badRequest('请填写数据库主机地址')
+  if (!username) throw badRequest('请填写数据库用户名')
+  if (host.includes(' ') || /[^A-Za-z0-9._\-:\[\]]/.test(host)) throw badRequest('数据库主机地址格式无效')
+  return {
+    protocol: 'mysql',
+    host,
+    port: portNum(raw.port, 3306),
+    username: username.slice(0, 120),
+    ...(str(raw.database) ? { database: str(raw.database).slice(0, 120) } : {}),
+    ssl: !!raw.ssl,
+  }
+}
+
 function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
   if (type === 'storage') return normalizeStorage(input)
+  if (type === 'database') return normalizeDatabase(input)
   return normalizeServer(input)
 }
 
@@ -292,6 +313,10 @@ export function extractSecrets(type: ResourceType, input: any): { slot: SecretSl
     }
     const value = str(s.value ?? s.password ?? s.privateKey)
     if (!value) continue
+    if (slot === 'database') {
+      out.push({ slot, kind: 'password', payload: { password: value } })
+      continue
+    }
     if (slot !== 'desktop' && (s.kind === 'key' || value.includes('PRIVATE KEY'))) {
       out.push({ slot, kind: 'key', payload: { privateKey: value, passphrase: str(s.passphrase) } })
     } else if (s.kind === 'key') {
@@ -301,6 +326,16 @@ export function extractSecrets(type: ResourceType, input: any): { slot: SecretSl
     }
   }
   return out
+}
+
+function requireDatabaseSecret(type: ResourceType, rowId: string | null, newSecrets: { slot: string; kind: string }[]): void {
+  if (type !== 'database') return
+  if (newSecrets.some((s) => s.slot === 'database')) return
+  if (rowId) {
+    const existing = get<{ kind: string }>("SELECT kind FROM vault_secrets WHERE resource_id = ? AND slot = 'database'", rowId)
+    if (existing) return
+  }
+  throw badRequest('MySQL 数据库需要填写密码')
 }
 
 function requireStorageSecret(type: ResourceType, config: ResourceConfig, rowId: string | null, newSecrets: { slot: string; kind: string }[]): void {
@@ -374,6 +409,11 @@ async function probeResource(type: ResourceType, config: ResourceConfig): Promis
   const start = Date.now()
   try {
     if (type === 'storage') return await probeStorage(config as StorageConfig, start)
+    if (type === 'database') {
+      const d = config as DatabaseConfig
+      const latency = await tcpProbe(d.host, d.port || 3306)
+      return { ok: true, latencyMs: latency, message: `已连通 MySQL 端点 ${d.host}:${d.port || 3306}` }
+    }
     const c = normalizeServerConfig(config)
     const rdChannels: ('desktop' | 'shell' | 'files')[] = []
     if (c.desktop) rdChannels.push('desktop')
@@ -451,6 +491,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       const config = normalizeConfig(type, body.config)
       const secrets = extractSecrets(type, body.secrets)
       requireStorageSecret(type, config, null, secrets)
+      requireDatabaseSecret(type, null, secrets)
       const id = randomId('res', 6)
       const now = nowIso()
       tx(() => {
@@ -475,7 +516,9 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       const createdDetail =
         type === 'storage'
           ? `新增存储池（${(config as StorageConfig).protocol === 's3' ? 'S3' : 'WebDAV'}）`
-          : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
+          : type === 'database'
+            ? '新增数据库（MySQL）'
+            : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
       audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: createdDetail })
       if (secrets.length) audit(req, { action: 'vault.secret.created', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `已加密托管 ${secrets.map((s) => s.slot).join(', ')} 凭据` })
       return reply.send({ resource: toResourceDTO(row, admin) })
@@ -497,6 +540,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       const config = body.config !== undefined ? normalizeConfig(row.type, body.config) : existingConfig
       const secrets = extractSecrets(row.type, body.secrets)
       requireStorageSecret(row.type, config, id, secrets)
+      requireDatabaseSecret(row.type, id, secrets)
       const now = nowIso()
       tx(() => {
         run(

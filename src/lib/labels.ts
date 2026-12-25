@@ -5,12 +5,14 @@ export type Tone = 'neutral' | 'lime' | 'cyan' | 'amber' | 'red' | 'violet' | 'b
 export const TYPE_META: Record<ResourceType, { label: string; tone: Tone; color: string }> = {
   server: { label: '服务器', tone: 'lime', color: 'var(--accent)' },
   storage: { label: '存储池', tone: 'amber', color: 'var(--amber)' },
+  database: { label: '数据库', tone: 'blue', color: 'var(--blue)' },
 }
 
 export const CHANNEL_META: Record<Channel, { label: string; short: string; tone: Tone }> = {
   desktop: { label: '图形会话', short: '图形', tone: 'violet' },
   shell: { label: '命令行', short: '终端', tone: 'lime' },
   files: { label: '文件管理', short: '文件', tone: 'cyan' },
+  sql: { label: 'SQL 控制台', short: 'SQL', tone: 'blue' },
 }
 
 export const STATUS_META: Record<ResourceStatus, { label: string; tone: Tone }> = {
@@ -72,6 +74,10 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'files.delete': '删除文件',
   'files.mkdir': '新建目录',
   'files.rename': '重命名文件',
+  'db.query': '执行 SQL',
+  'db.row.insert': '新增数据行',
+  'db.row.update': '更新数据行',
+  'db.row.delete': '删除数据行',
   'system.settings.updated': '更新系统设置',
 }
 
@@ -94,6 +100,8 @@ export function protocolTone(protocol: string): Tone {
       return 'amber'
     case 'webdav':
       return 'cyan'
+    case 'mysql':
+      return 'blue'
     default:
       return 'neutral'
   }

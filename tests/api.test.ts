@@ -265,7 +265,7 @@ try {
     const oldStorage = await anon.req('GET', '/api/storage/res_backup_s3/list')
     check('unauthenticated storage API → 401', oldStorage.statusCode === 401, `got ${oldStorage.statusCode}`)
     const oldDb = await anon.req('GET', '/api/db/res_order_db/schema')
-    check('database API not present yet → 404', oldDb.statusCode === 404, `got ${oldDb.statusCode}`)
+    check('unauthenticated database API → 401', oldDb.statusCode === 401, `got ${oldDb.statusCode}`)
     const oldSite = await anon.req('GET', '/gateway/site/res_wiki_site/')
     check('website proxy not present yet → 404', oldSite.statusCode === 404, `got ${oldSite.statusCode}`)
   }
@@ -304,16 +304,16 @@ try {
   {
     const dash = await admin.req('GET', '/api/dashboard')
     const d = parse(dash)
-    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 6, `total=${d.resources?.total}`)
-    check('resource type map reports 4 servers + 2 storage pools', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && Object.keys(d.resources.byType).length === 2, JSON.stringify(d.resources?.byType))
+    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 8, `total=${d.resources?.total}`)
+    check('resource type map reports 4 servers + 2 storage + 2 databases', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && d.resources?.byType?.database === 2 && Object.keys(d.resources.byType).length === 3, JSON.stringify(d.resources?.byType))
     check('7-day session trend present', Array.isArray(d.sessions?.trend) && d.sessions.trend.length === 7)
-    check('session channel counters are desktop/shell/files only', ['desktop', 'shell', 'files'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell', JSON.stringify(d.sessions?.byChannel))
+    check('session channel counters include sql', ['desktop', 'shell', 'files', 'sql'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell,sql', JSON.stringify(d.sessions?.byChannel))
     check('member stats visible to admin', d.members?.total >= 4 && typeof d.members?.passkeys === 'number')
     check('active sessions list populated', Array.isArray(d.activeSessions) && d.activeSessions.length >= 2)
 
     const list = await admin.req('GET', '/api/resources')
     const body = parse(list)
-    check('GET /api/resources admin → 4 servers + 2 storage pools', list.statusCode === 200 && body.resources.length === 6 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2, list.body.slice(0, 160))
+    check('GET /api/resources admin → 4 servers + 2 storage + 2 databases', list.statusCode === 200 && body.resources.length === 8 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2 && body.resources.filter((r: any) => r.type === 'database').length === 2, list.body.slice(0, 160))
     const raw = list.body
     check('admin API response never leaks vault plaintext', !raw.includes('demo-rustdesk') && !raw.includes('demo-ssh-pass') && !raw.includes('demo-fin-rd-pass'))
 
@@ -331,6 +331,11 @@ try {
     check('res_backup_s3 secret slot kind=s3 (no plaintext leaked)', backupS3?.secretSlots?.length === 1 && backupS3.secretSlots[0].slot === 'storage' && backupS3.secretSlots[0].kind === 's3' && !list.body.includes('JDEMOACCESSKEY') && !list.body.includes('demo-secret-key'))
     const assetsDav = body.resources.find((r: any) => r.id === 'res_assets_dav')
     check('res_assets_dav is a WebDAV storage pool (basePath /assets)', assetsDav?.config?.protocol === 'webdav' && assetsDav?.config?.basePath === '/assets' && assetsDav?.secretSlots?.[0]?.kind === 'basic' && !list.body.includes('demo-webdav'))
+    const orderDb = body.resources.find((r: any) => r.id === 'res_order_db')
+    check('res_order_db is a MySQL database resource with sql channel', orderDb?.type === 'database' && orderDb?.config?.protocol === 'mysql' && orderDb?.config?.host === '10.24.9.31' && orderDb?.config?.database === 'shop' && orderDb?.sessions?.length === 1 && orderDb.sessions[0].channel === 'sql' && orderDb.sessions[0].protocol === 'mysql' && orderDb?.secretSlots?.[0]?.slot === 'database' && orderDb.secretSlots[0].kind === 'password', JSON.stringify(orderDb?.config)?.slice(0, 180))
+    check('database secrets never appear in list', !list.body.includes('demo-mysql'))
+    const analyticsDb = body.resources.find((r: any) => r.id === 'res_analytics_db')
+    check('res_analytics_db seeded with ssl + maintenance status', analyticsDb?.config?.database === 'analytics' && analyticsDb?.config?.ssl === true && analyticsDb?.status === 'maintenance')
 
     const detail = await admin.req('GET', '/api/resources/res_web01')
     const det = parse(detail)
@@ -810,7 +815,134 @@ try {
   }
 
   // =========================================================================
-  section('8. Demo desktop launch & demo terminal session')
+  section('8. Database resources (MySQL demo sandbox + SQL CLI + visual editor)')
+  // =========================================================================
+  {
+    const deniedSchema = await member.req('GET', '/api/db/res_order_db/schema')
+    check('member without sql grant cannot read schema → 403', deniedSchema.statusCode === 403 && parse(deniedSchema).code === 'channel_forbidden', deniedSchema.body.slice(0, 140))
+    const deniedQuery = await member.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT 1' } })
+    check('member without sql grant cannot run SQL → 403', deniedQuery.statusCode === 403, `got ${deniedQuery.statusCode}`)
+    const deniedRows = await member.req('GET', '/api/db/res_order_db/rows?table=orders')
+    check('member without sql grant cannot read rows → 403', deniedRows.statusCode === 403, `got ${deniedRows.statusCode}`)
+
+    // ---- Schema ----
+    const schemaRes = await admin.req('GET', '/api/db/res_order_db/schema')
+    const sch = parse(schemaRes)
+    check('admin reads MySQL schema → tables listed', schemaRes.statusCode === 200 && sch.database === 'shop' && Array.isArray(sch.tables) && ['orders', 'customers', 'products', 'order_items'].every((n) => sch.tables.some((t: any) => t.name === n)), schemaRes.body.slice(0, 200))
+    const ordersT = sch.tables?.find((t: any) => t.name === 'orders')
+    check('schema columns include primary key + types', ordersT?.columns?.length >= 6 && ordersT.columns.some((c: any) => c.name === 'id' && c.key === 'PRI') && ordersT.columns.some((c: any) => c.name === 'status'), JSON.stringify(ordersT)?.slice(0, 180))
+    const analyticsSchema = parse(await admin.req('GET', '/api/db/res_analytics_db/schema'))
+    check('second demo database has its own tables', analyticsSchema.database === 'analytics' && analyticsSchema.tables?.some((t: any) => t.name === 'daily_metrics') && analyticsSchema.tables?.some((t: any) => t.name === 'campaigns'))
+    const badDbName = await admin.req('GET', '/api/db/res_order_db/schema?database=bad-name!')
+    check('invalid database name rejected → 400', badDbName.statusCode === 400, `got ${badDbName.statusCode}`)
+
+    // ---- SQL CLI ----
+    const tablesQ = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SHOW TABLES;' } }))
+    check('SHOW TABLES returns table list', tablesQ.results?.[0]?.columns?.length === 1 && tablesQ.results[0].rows.some((r: any) => r[0] === 'orders'))
+    const agg = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT COUNT(*) AS c FROM orders' } }))
+    check('SELECT aggregate returns numeric result', agg.results?.[0]?.rows?.[0]?.[0] > 0, JSON.stringify(agg).slice(0, 160))
+    const group = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT status, COUNT(*) AS c FROM orders GROUP BY status ORDER BY c DESC' } }))
+    check('GROUP BY query returns columns + rows', group.results?.[0]?.columns?.join(',') === 'status,c' && group.results[0].rows.length >= 3, JSON.stringify(group.results?.[0]?.columns))
+    const multi = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT 1 AS a; SELECT 2 AS b;' } }))
+    check('multi-statement demo SQL returns per-statement results', multi.results?.length === 2 && multi.results[0].rows[0][0] === 1 && multi.results[1].rows[0][0] === 2)
+
+    const insertQ = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: "INSERT INTO customers (name, email, tier, city, created_at) VALUES ('QA 用户', 'qa-db@example.com', 'regular', '上海', '2026-12-25')" } }))
+    check('INSERT via SQL CLI reports affected rows + insertId', insertQ.results?.[0]?.affectedRows === 1 && typeof insertQ.results[0].insertId === 'number' && insertQ.results[0].insertId > 0, JSON.stringify(insertQ).slice(0, 200))
+    const updateQ = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: "UPDATE customers SET tier = 'gold' WHERE email = 'qa-db@example.com'" } }))
+    check('UPDATE via SQL CLI reports affected rows', updateQ.results?.[0]?.affectedRows === 1, JSON.stringify(updateQ).slice(0, 160))
+    const checkTier = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: "SELECT tier FROM customers WHERE email = 'qa-db@example.com'" } }))
+    check('updated value persisted', checkTier.results?.[0]?.rows?.[0]?.[0] === 'gold', JSON.stringify(checkTier).slice(0, 160))
+    const deleteQ = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: "DELETE FROM customers WHERE email = 'qa-db@example.com'" } }))
+    check('DELETE via SQL CLI reports affected rows', deleteQ.results?.[0]?.affectedRows === 1)
+
+    const emptySql = await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: '   ' } })
+    check('empty SQL rejected → 400', emptySql.statusCode === 400, `got ${emptySql.statusCode}`)
+    const badSql = await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT * FROM no_such_table' } })
+    check('invalid SQL returns 400 sql_error without crashing', badSql.statusCode === 400 && parse(badSql).code === 'sql_error', badSql.body.slice(0, 160))
+    const blockedSql = await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'PRAGMA table_info(customers)' } })
+    check('sandbox blocks PRAGMA via SQL CLI → 400', blockedSql.statusCode === 400, `got ${blockedSql.statusCode}`)
+
+    // ---- Visual table editor ----
+    const rowsRes = await admin.req('GET', '/api/db/res_order_db/rows?table=products&limit=5&offset=0')
+    const tr = parse(rowsRes)
+    check('visual editor lists rows with column metadata + primary key', rowsRes.statusCode === 200 && tr.table === 'products' && tr.total === 10 && tr.rows?.length === 5 && tr.primaryKey?.join(',') === 'id' && tr.columns?.some((c: any) => c.name === 'sku'), rowsRes.body.slice(0, 220))
+    const page2 = parse(await admin.req('GET', '/api/db/res_order_db/rows?table=products&limit=5&offset=5'))
+    check('visual editor pagination slices rows', page2.rows?.length === 5 && page2.rows[0][0] !== tr.rows[0][0], JSON.stringify({ p1: tr.rows?.[0]?.[0], p2: page2.rows?.[0]?.[0] }))
+    const badTable = await admin.req('GET', '/api/db/res_order_db/rows?table=no_such_table')
+    check('unknown table in visual editor → 400 table_not_found', badTable.statusCode === 400 && parse(badTable).code === 'table_not_found', badTable.body.slice(0, 160))
+
+    const addRow = await admin.req('POST', '/api/db/res_order_db/rows', {
+      payload: { table: 'customers', values: { name: 'QA 可视化', email: 'qa-visual@example.com', tier: 'silver', city: '杭州', created_at: '2026-12-25' } },
+    })
+    const added = parse(addRow)
+    check('visual add row → 200 with insertId', addRow.statusCode === 200 && added.affectedRows === 1 && typeof added.insertId === 'number' && added.insertId > 1000, addRow.body.slice(0, 200))
+    const findVisual = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: `SELECT name, tier, city FROM customers WHERE id = ${Number(added.insertId)}` } }))
+    check('added row readable with coerced fields', findVisual.results?.[0]?.rows?.[0]?.join('|') === 'QA 可视化|silver|杭州', JSON.stringify(findVisual.results?.[0]?.rows))
+
+    const editRow = await admin.req('PATCH', '/api/db/res_order_db/rows', {
+      payload: { table: 'customers', pk: { id: added.insertId }, values: { tier: 'gold', city: '' } },
+    })
+    check('visual update row → affectedRows 1', editRow.statusCode === 200 && parse(editRow).affectedRows === 1, editRow.body.slice(0, 180))
+    const afterEdit = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: `SELECT tier, city FROM customers WHERE id = ${Number(added.insertId)}` } }))
+    check('visual update persisted (empty nullable → NULL)', afterEdit.results?.[0]?.rows?.[0]?.[0] === 'gold' && afterEdit.results?.[0]?.rows?.[0]?.[1] === null, JSON.stringify(afterEdit.results?.[0]?.rows))
+
+    const badField = await admin.req('POST', '/api/db/res_order_db/rows', { payload: { table: 'customers', values: { name: 'x', nope: 1 } } })
+    check('visual add with unknown column → 400', badField.statusCode === 400, badField.body.slice(0, 140))
+    const missingPk = await admin.req('PATCH', '/api/db/res_order_db/rows', { payload: { table: 'customers', pk: {}, values: { tier: 'gold' } } })
+    check('visual update without primary key → 400 pk_missing', missingPk.statusCode === 400 && parse(missingPk).code === 'pk_missing', missingPk.body.slice(0, 160))
+
+    const delRow = await admin.req('POST', '/api/db/res_order_db/rows/delete', { payload: { table: 'customers', pk: { id: added.insertId } } })
+    check('visual delete row → affectedRows 1', delRow.statusCode === 200 && parse(delRow).affectedRows === 1, delRow.body.slice(0, 160))
+    const goneRow = parse(await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: `SELECT COUNT(*) AS c FROM customers WHERE id = ${Number(added.insertId)}` } }))
+    check('deleted row no longer present', goneRow.results?.[0]?.rows?.[0]?.[0] === 0)
+
+    await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'CREATE TABLE qa_nopk (a TEXT);' } })
+    const nopkInsert = await admin.req('POST', '/api/db/res_order_db/rows', { payload: { table: 'qa_nopk', values: { a: 'x' } } })
+    check('table without PK still supports visual insert', nopkInsert.statusCode === 200 && parse(nopkInsert).affectedRows === 1, nopkInsert.body.slice(0, 160))
+    const nopkUpdate = await admin.req('PATCH', '/api/db/res_order_db/rows', { payload: { table: 'qa_nopk', pk: { a: 'x' }, values: { a: 'y' } } })
+    check('table without PK rejects visual update → 400 no_primary_key', nopkUpdate.statusCode === 400 && parse(nopkUpdate).code === 'no_primary_key', nopkUpdate.body.slice(0, 160))
+    const nopkRows = parse(await admin.req('GET', '/api/db/res_order_db/rows?table=qa_nopk'))
+    check('table without PK is reported read-only (empty primaryKey)', Array.isArray(nopkRows.primaryKey) && nopkRows.primaryKey.length === 0 && nopkRows.rows.length === 1)
+    await admin.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'DROP TABLE qa_nopk;' } })
+
+    // ---- Validation & CRUD ----
+    const noHost = await admin.req('POST', '/api/resources', { payload: { type: 'database', name: 'qa-db-nohost', config: { protocol: 'mysql', username: 'u' }, secrets: { database: { slot: 'database', value: 'p' } } } })
+    check('MySQL resource without host rejected → 400', noHost.statusCode === 400, `got ${noHost.statusCode}`)
+    const noUser = await admin.req('POST', '/api/resources', { payload: { type: 'database', name: 'qa-db-nouser', config: { protocol: 'mysql', host: '10.0.0.9' }, secrets: { database: { slot: 'database', value: 'p' } } } })
+    check('MySQL resource without username rejected → 400', noUser.statusCode === 400, `got ${noUser.statusCode}`)
+    const noPass = await admin.req('POST', '/api/resources', { payload: { type: 'database', name: 'qa-db-nopass', config: { protocol: 'mysql', host: '10.0.0.9', username: 'u' }, secrets: {} } })
+    check('MySQL resource without password rejected → 400', noPass.statusCode === 400, noPass.body.slice(0, 160))
+    const badProto = await admin.req('POST', '/api/resources', { payload: { type: 'database', name: 'qa-db-pg', config: { protocol: 'postgres', host: '10.0.0.9', username: 'u' }, secrets: { database: { slot: 'database', value: 'p' } } } })
+    check('non-MySQL database protocol rejected → 400', badProto.statusCode === 400, `got ${badProto.statusCode}`)
+
+    const realDb = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'database',
+        name: 'qa-real-mysql',
+        config: { protocol: 'mysql', host: 'mysql.qa.internal', username: 'qa_user', database: 'qa', ssl: true },
+        secrets: { database: { slot: 'database', kind: 'password', password: 'qa-db-secret-789' } },
+      },
+    })
+    const realDbId = parse(realDb).resource?.id || ''
+    cleanupResourceIds.push(realDbId)
+    const rdb = parse(realDb).resource
+    check('valid MySQL resource created (port default 3306, no plaintext)', realDb.statusCode === 200 && rdb?.type === 'database' && rdb?.config?.protocol === 'mysql' && rdb?.config?.port === 3306 && rdb?.config?.ssl === true && rdb?.config?.database === 'qa' && rdb?.secretSlots?.[0]?.slot === 'database' && rdb?.secretSlots?.[0]?.kind === 'password' && !realDb.body.includes('qa-db-secret-789'), realDb.body.slice(0, 220))
+    const patchDb = await admin.req('PATCH', `/api/resources/${realDbId}`, { payload: { config: { protocol: 'mysql', host: 'mysql2.qa.internal', port: 3307, username: 'qa_user', database: 'qa2' } } })
+    const pdb = parse(patchDb).resource
+    check('PATCH database keeps existing vault secret', patchDb.statusCode === 200 && pdb?.config?.host === 'mysql2.qa.internal' && pdb?.config?.port === 3307 && pdb?.config?.database === 'qa2' && pdb?.secretSlots?.[0]?.configured === true && !patchDb.body.includes('qa-db-secret-789'), patchDb.body.slice(0, 200))
+    const patchRotate = await admin.req('PATCH', `/api/resources/${realDbId}`, { payload: { secrets: { database: { slot: 'database', password: 'rotated-db-secret-2' } } } })
+    check('PATCH rotates database password without echo', patchRotate.statusCode === 200 && parse(patchRotate).resource?.secretSlots?.[0]?.configured === true && !patchRotate.body.includes('rotated-db-secret-2'), patchRotate.body.slice(0, 160))
+    const delDb = await admin.req('DELETE', `/api/resources/${realDbId}`)
+    check('delete database resource → 200', delDb.statusCode === 200 && parse(delDb).ok === true)
+    cleanupResourceIds.splice(cleanupResourceIds.indexOf(realDbId), 1)
+
+    // Audit trail of DB actions should exist without leaking secrets
+    const dbAudit = await admin.req('GET', '/api/audit?search=' + encodeURIComponent('表 customers'))
+    check('DB row edits audited', parse(dbAudit).items?.some((i: any) => i.action === 'db.row.insert') && parse(dbAudit).items?.some((i: any) => i.action === 'db.row.delete'), JSON.stringify(parse(dbAudit).items?.[0])?.slice(0, 160))
+  }
+
+  // =========================================================================
+  section('9. Demo desktop launch & demo terminal session')
   // =========================================================================
   {
     const launch = await member.req('POST', '/api/connect/desktop/res_web01')
@@ -869,7 +1001,7 @@ try {
   }
 
   // =========================================================================
-  section('9. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
+  section('10. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
   // =========================================================================
   const fake = await startFakeRustDesk({ targetId: '555000111', password: RD_PASSWORD, hostname: 'fake-rustdesk-host', strictKey: true })
   try {
@@ -1165,7 +1297,7 @@ try {
   }
 
   // =========================================================================
-  section('10. RustDesk direct mode, direct-punch response & relay fallback')
+  section('11. RustDesk direct mode, direct-punch response & relay fallback')
   // =========================================================================
   {
     // ---------------- A. Direct mode: plain TCP straight to the host's direct-access port ----------------
@@ -1335,7 +1467,7 @@ try {
   }
 
   // =========================================================================
-  section('11. Organization: members, groups, invites')
+  section('12. Organization: members, groups, invites')
   // =========================================================================
   {
     const users = await admin.req('GET', '/api/users')
@@ -1383,7 +1515,7 @@ try {
   }
 
   // =========================================================================
-  section('12. Settings, audit trail & session cookie lifecycle')
+  section('13. Settings, audit trail & session cookie lifecycle')
   // =========================================================================
   {
     const get = await admin.req('GET', '/api/settings')

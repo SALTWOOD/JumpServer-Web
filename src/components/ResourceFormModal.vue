@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import {
-  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server, HardDrive,
+  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server, HardDrive, Database,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
@@ -9,7 +9,7 @@ import SecretField from '@/components/SecretField.vue'
 import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import type {
-  ResourceConfig, ResourceDTO, ResourceType, SecretsPayload, ServerConfig, StorageConfig, RustDeskMode, RustDeskOverride,
+  DatabaseConfig, ResourceConfig, ResourceDTO, ResourceType, SecretsPayload, ServerConfig, StorageConfig, RustDeskMode, RustDeskOverride,
 } from '@shared/types'
 
 const props = defineProps<{ open: boolean; resource?: ResourceDTO | null }>()
@@ -47,6 +47,14 @@ interface FormState {
     accessKeyId: string
     secretAccessKey: string
     davPassword: string
+  }
+  database: {
+    host: string
+    port: string
+    username: string
+    database: string
+    ssl: boolean
+    password: string
   }
   desktop: {
     enabled: boolean
@@ -104,6 +112,7 @@ function emptyState(): FormState {
     mac: '',
     storage: { protocol: 's3', endpoint: '', region: 'us-east-1', bucket: '', basePath: '', username: '' },
     store: { accessKeyId: '', secretAccessKey: '', davPassword: '' },
+    database: { host: '', port: '3306', username: '', database: '', ssl: false, password: '' },
     desktop: { enabled: true, id: '', mode: 'public', server: '', relay: '', publicKey: '', directHost: '', directPort: '21118', password: '' },
     shell: {
       enabled: false,
@@ -146,7 +155,7 @@ const configuredSlots = computed<Record<string, { slot: string; kind?: string }>
   for (const s of props.resource?.secretSlots || []) out[s.slot] = s
   return out
 })
-const configured = (slot: 'desktop' | 'shell' | 'files' | 'storage') => !!configuredSlots.value[slot]
+const configured = (slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database') => !!configuredSlots.value[slot]
 
 function overrideFrom(ov?: RustDeskOverride): OverrideForm {
   const o = emptyOverride()
@@ -169,6 +178,15 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   s.name = r.name
   s.description = r.description
   s.tags = (r.tags || []).join(', ')
+  if (r.type === 'database') {
+    const db = (r.config || {}) as DatabaseConfig
+    s.database.host = db.host || ''
+    s.database.port = String(db.port || 3306)
+    s.database.username = db.username || ''
+    s.database.database = db.database || ''
+    s.database.ssl = !!db.ssl
+    return s
+  }
   if (r.type === 'storage') {
     const st = (r.config || {}) as StorageConfig
     s.storage.protocol = st.protocol === 'webdav' ? 'webdav' : 's3'
@@ -233,12 +251,12 @@ watch(
   { immediate: true },
 )
 
-function secretPlaceholder(slot: 'desktop' | 'shell' | 'files' | 'storage', fallback: string): string {
+function secretPlaceholder(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database', fallback: string): string {
   if (isEdit.value && configured(slot)) return '已由保险库托管，留空则保持不变'
   return fallback
 }
 
-function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files' | 'storage'): string {
+function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database'): string {
   const s = configuredSlots.value[slot]
   if (!s) return ''
   return s.kind === 'key' ? '已托管私钥' : '已托管密码'
@@ -265,6 +283,18 @@ function buildOverride(ov: OverrideForm): RustDeskOverride | undefined {
 }
 
 function buildConfig(): ResourceConfig {
+  if (state.type === 'database') {
+    const d = state.database
+    const out: DatabaseConfig = {
+      protocol: 'mysql',
+      host: d.host.trim(),
+      port: Number(d.port) || 3306,
+      username: d.username.trim(),
+      ssl: d.ssl,
+    }
+    if (d.database.trim()) out.database = d.database.trim()
+    return out
+  }
   if (state.type === 'storage') {
     const st = state.storage
     const out: StorageConfig = { protocol: st.protocol, endpoint: st.endpoint.trim() }
@@ -347,6 +377,10 @@ function buildConfig(): ResourceConfig {
 
 function buildSecrets(): SecretsPayload {
   const out: SecretsPayload = {}
+  if (state.type === 'database') {
+    if (state.database.password.trim()) out.database = { slot: 'database', value: state.database.password.trim() }
+    return out
+  }
   if (state.type === 'storage') {
     const st = state.storage
     if (st.protocol === 's3') {
@@ -394,6 +428,16 @@ function validate(): string | null {
   if (state.name.trim().length > 60) return '资源名称不能超过 60 个字符'
   if (state.mac.trim() && !/^[0-9a-fA-F]{12}$/.test(state.mac.trim().replace(/[-:.\s]/g, ''))) {
     return 'MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）'
+  }
+  if (state.type === 'database') {
+    const d = state.database
+    if (!d.host.trim()) return '请填写数据库主机地址'
+    if (/\s/.test(d.host.trim()) || d.host.includes('://')) return '数据库主机地址仅填写主机 IP 或域名'
+    if (!d.username.trim()) return '请填写数据库用户名'
+    const p = Number(d.port)
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return '数据库端口无效（1–65535）'
+    if (!d.password.trim() && !(isEdit.value && configured('database'))) return 'MySQL 数据库需要填写密码'
+    return null
   }
   if (state.type === 'storage') {
     const st = state.storage
@@ -532,8 +576,8 @@ function close() {
   <UiModal
     :open="open"
     size="xl"
-    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
-    :description="isEdit ? '凭据留空保持不变' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
+    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'database' ? '新建数据库' : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
+    :description="isEdit ? '凭据留空保持不变' : state.type === 'database' ? 'MySQL 数据库' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
     :close-on-backdrop="!saving"
     @update:open="(v) => { if (!v) close() }"
   >
@@ -554,6 +598,7 @@ function close() {
         <div class="seg-tabs">
           <button type="button" :class="state.type === 'server' ? 'on' : ''" @click="state.type = 'server'"><Server :size="12" class="mr-1 inline" /> 服务器</button>
           <button type="button" :class="state.type === 'storage' ? 'on' : ''" @click="state.type = 'storage'"><HardDrive :size="12" class="mr-1 inline" /> 存储池</button>
+          <button type="button" :class="state.type === 'database' ? 'on' : ''" @click="state.type = 'database'"><Database :size="12" class="mr-1 inline" /> 数据库</button>
         </div>
       </div>
 
@@ -656,6 +701,53 @@ function close() {
               </div>
             </div>
           </template>
+        </div>
+      </section>
+
+      <!-- ============================== database ============================== -->
+      <section v-if="state.type === 'database'" class="overflow-hidden rounded-2xl border" style="border-color: var(--border); background: var(--surface-2)">
+        <header class="flex items-center gap-3 border-b px-4 py-3" style="border-color: var(--border)">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl" style="background: var(--blue-soft); color: var(--blue)"><Database :size="15" /></span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2 text-[13px] font-bold">
+              <span>数据库</span>
+              <span class="badge badge-blue">MySQL</span>
+            </div>
+          </div>
+        </header>
+        <div class="space-y-3.5 p-4">
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="db-host">主机地址</label>
+              <input id="db-host" v-model="state.database.host" class="input mono" placeholder="mysql.internal 或 10.24.9.31" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="grid grid-cols-[1fr_110px] gap-2">
+              <div>
+                <label class="field-label" for="db-user">用户名</label>
+                <input id="db-user" v-model="state.database.username" class="input mono" placeholder="jump_reader" autocomplete="off" />
+              </div>
+              <div>
+                <label class="field-label" for="db-port">端口</label>
+                <input id="db-port" v-model="state.database.port" class="input mono" placeholder="3306" inputmode="numeric" autocomplete="off" />
+              </div>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="db-name">默认数据库（可选）</label>
+              <input id="db-name" v-model="state.database.database" class="input mono" placeholder="orders" autocomplete="off" />
+            </div>
+            <div class="flex items-end pb-1.5">
+              <UiSwitch v-model="state.database.ssl" label="启用 SSL" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="db-pass">MySQL 密码</label>
+            <SecretField v-model="state.database.password" :placeholder="isEdit && configured('database') ? '已由保险库托管，留空则保持不变' : 'MySQL 登录密码'" allow-generate />
+            <div v-if="configured('database')" class="field-hint flex items-center gap-1 font-semibold" style="color: var(--green)">
+              <LockKeyhole :size="11" /> {{ slotConfiguredLabel('database') }}
+            </div>
+          </div>
         </div>
       </section>
 
