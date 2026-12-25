@@ -83,6 +83,9 @@ importers:
       ssh2:
         specifier: ^1.16.0
         version: 1.17.0
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.16
       vue:
         specifier: ^3.5.13
         version: 3.5.48(typescript@5.9.3)
@@ -117,9 +120,6 @@ importers:
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
-      tsx:
-        specifier: ^4.19.2
-        version: 4.23.16
       typescript:
         specifier: ^5.7.2
         version: 5.9.3

@@ -198,6 +198,25 @@ JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="${JUMP_MASTER_KEY:?请先注入固定主密钥
 
 ---
 
+### Docker Compose 部署
+
+将公网域名指向主机，开放 TCP 80、443。首次初始化前用防火墙限制 443 仅管理员可访问，保留 80 供证书验证。Caddy 自动申请证书并代理 WebSocket。Jump 不发布宿主机端口。
+
+```bash
+# 仅首次新建部署时执行，已有 .env 时请合并变量
+umask 077
+cp -n .env.compose.example .env
+openssl rand -base64 32
+# 将生成的密钥填入 .env 的 JUMP_MASTER_KEY，并填写纯域名 JUMP_DOMAIN
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+```
+
+通过 `https://你的域名/setup` 注册首个管理员后再开放访问。使用单实例，SQLite 位于 `jump_data` 卷，证书位于 `caddy_data`。备份前停止 Jump 或使用 SQLite 在线备份。主密钥单独保管，升级和恢复时沿用原密钥。迁移旧实例时需同时迁移数据库及对应主密钥。避免执行会删除卷的 `docker compose down -v`。
+
+模板使用 `172.30.86.0/24`。如与现有网络冲突，同步调整子网、Caddy 固定地址和 `JUMP_PROXY_CIDR`。容器必须能路由到目标资源，跨网段 WOL 需另行配置网络。
+
 ## 5. 安全模型
 
 - **无密码登录**：只有 Passkey 注册/认证端点，没有密码校验逻辑；登录使用可发现凭据（discoverable credentials）。

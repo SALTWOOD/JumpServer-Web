@@ -1,0 +1,3 @@
+{$JUMP_DOMAIN} {
+    reverse_proxy jump:3000
+}
