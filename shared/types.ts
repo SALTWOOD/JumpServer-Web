@@ -1,6 +1,7 @@
 export type ResourceType = 'server' | 'storage' | 'database'
 export type ResourceStatus = 'online' | 'offline' | 'maintenance' | 'unknown'
 export type Channel = 'desktop' | 'shell' | 'files' | 'sql'
+export type GrantPermission = Channel | 'wol'
 export type UserRole = 'admin' | 'member'
 export type UserStatus = 'active' | 'disabled'
 export type AuditCategory = 'auth' | 'resource' | 'access' | 'session' | 'vault' | 'system'
@@ -10,6 +11,11 @@ export const CHANNELS_BY_TYPE: Record<ResourceType, Channel[]> = {
   server: ['desktop', 'shell', 'files'],
   storage: ['files'],
   database: ['sql'],
+}
+
+export const PERMISSIONS_BY_TYPE: Record<ResourceType, GrantPermission[]> = {
+  ...CHANNELS_BY_TYPE,
+  server: [...CHANNELS_BY_TYPE.server, 'wol'],
 }
 
 export const RESOURCE_TYPE_LABEL: Record<ResourceType, string> = {
@@ -25,7 +31,8 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   sql: 'SQL 控制台',
 }
 
-export const CHANNEL_DESCRIPTION: Record<Channel, string> = {
+export const CHANNEL_DESCRIPTION: Record<GrantPermission, string> = {
+  wol: '允许发送 Wake-on-LAN 唤醒包',
   desktop: 'RustDesk 远程桌面',
   shell: 'SSH 或 RustDesk 终端',
   files: 'SFTP 或 RustDesk 文件传输',
@@ -158,7 +165,7 @@ export interface SessionDescriptor {
 }
 
 export interface ResourceAccessInfo {
-  channels: Channel[]
+  channels: GrantPermission[]
   via: { type: 'direct' | 'group' | 'admin'; name: string }[]
 }
 
@@ -277,7 +284,7 @@ export interface GrantDTO {
   subjectId: string
   subjectName: string
   subjectMeta: string
-  channels: Channel[]
+  channels: GrantPermission[]
   createdAt: string
   createdByName: string
 }

@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify'
 import { all, get, nowIso, run, tx } from '../lib/db.js'
-import { getAuthSessionCount, requireAdmin, requireUser, revokeAllUserSessions } from '../lib/auth.js'
+import { getAuthSessionCount, requireAdmin, revokeAllUserSessions } from '../lib/auth.js'
 import { badRequest, conflict, forbidden, notFound, replyError, reqOrigin } from '../lib/http.js'
 import { audit } from '../lib/audit.js'
 import { randomId, randomToken } from '../lib/crypto.js'
 import { getResourceRow } from '../lib/resources.js'
 import {
-  CHANNELS_BY_TYPE,
-  type Channel,
+  PERMISSIONS_BY_TYPE,
+  type GrantPermission,
   type GrantDTO,
   type GroupDTO,
   type InviteDTO,
@@ -103,12 +103,12 @@ function grantDTO(row: any): GrantDTO {
   }
 }
 
-function validateChannels(resourceId: string, channels: unknown): Channel[] {
+function validateChannels(resourceId: string, channels: unknown): GrantPermission[] {
   const row = getResourceRow(resourceId)
-  const allowed = CHANNELS_BY_TYPE[row.type]
-  if (!Array.isArray(channels) || channels.length === 0) throw badRequest('请至少选择一种会话权限')
-  const requested = [...new Set(channels.map(String))] as Channel[]
-  if (requested.some((c) => !allowed.includes(c))) throw badRequest('包含该资源类型不支持的会话权限')
+  const allowed = PERMISSIONS_BY_TYPE[row.type]
+  if (!Array.isArray(channels) || channels.length === 0) throw badRequest('请至少选择一种资源权限')
+  const requested = [...new Set(channels.map(String))] as GrantPermission[]
+  if (requested.some((c) => !allowed.includes(c))) throw badRequest('包含该资源类型不支持的资源权限')
   return allowed.filter((c) => requested.includes(c))
 }
 
@@ -276,7 +276,7 @@ export async function peopleRoutes(app: FastifyInstance): Promise<void> {
   // ---------------- Groups ----------------
   app.get('/api/groups', async (req, reply) => {
     try {
-      requireUser(req)
+      requireAdmin(req)
       const rows = all<any>('SELECT * FROM groups ORDER BY created_at')
       return reply.send({ groups: rows.map(groupDTO) })
     } catch (err) {
@@ -403,11 +403,11 @@ export async function peopleRoutes(app: FastifyInstance): Promise<void> {
       if (existing) {
         id = existing.id
         run('UPDATE grants SET channels = ?, created_by = ?, created_at = ? WHERE id = ?', JSON.stringify(channels), admin.id, nowIso(), id)
-        audit(req, { action: 'access.grant.updated', category: 'access', targetType: 'resource', targetId: resourceId, targetName: resource.name, detail: `更新「${subjectRow.name}」的会话权限：${channels.join(', ')}` })
+        audit(req, { action: 'access.grant.updated', category: 'access', targetType: 'resource', targetId: resourceId, targetName: resource.name, detail: `更新「${subjectRow.name}」的资源权限：${channels.join(', ')}` })
       } else {
         id = randomId('grt')
         run('INSERT INTO grants (id, resource_id, subject_type, subject_id, channels, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, resourceId, subjectType, subjectId, JSON.stringify(channels), admin.id, nowIso())
-        audit(req, { action: 'access.grant.created', category: 'access', targetType: 'resource', targetId: resourceId, targetName: resource.name, detail: `向${subjectType === 'group' ? '分组' : '成员'}「${subjectRow.name}」开放会话：${channels.join(', ')}` })
+        audit(req, { action: 'access.grant.created', category: 'access', targetType: 'resource', targetId: resourceId, targetName: resource.name, detail: `向${subjectType === 'group' ? '分组' : '成员'}「${subjectRow.name}」开放权限：${channels.join(', ')}` })
       }
       const dto = grantDTO(get<any>(GRANT_SELECT + ' WHERE g.id = ?', id))
       return reply.send({ grant: dto })
@@ -425,7 +425,7 @@ export async function peopleRoutes(app: FastifyInstance): Promise<void> {
       const channels = validateChannels(existing.resource_id, (req.body as any)?.channels)
       const resource = getResourceRow(existing.resource_id)
       run('UPDATE grants SET channels = ?, created_by = ?, created_at = ? WHERE id = ?', JSON.stringify(channels), admin.id, nowIso(), id)
-      audit(req, { action: 'access.grant.updated', category: 'access', targetType: 'resource', targetId: existing.resource_id, targetName: resource.name, detail: `更新会话权限为：${channels.join(', ')}` })
+      audit(req, { action: 'access.grant.updated', category: 'access', targetType: 'resource', targetId: existing.resource_id, targetName: resource.name, detail: `更新资源权限为：${channels.join(', ')}` })
       return reply.send({ grant: grantDTO(get<any>(GRANT_SELECT + ' WHERE g.id = ?', id)) })
     } catch (err) {
       return replyError(reply, err)

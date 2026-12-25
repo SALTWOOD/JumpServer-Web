@@ -237,7 +237,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
 const slotLabels: Record<string, string> = { desktop: '图形会话密码', shell: '命令行凭据', files: '文件管理凭据', storage: '存储池凭据', database: '数据库密码' }
 const kindLabels: Record<string, string> = { password: '密码', key: 'SSH 私钥', s3: 'S3 密钥对', basic: '用户名 + 密码' }
 
-const allowedCount = computed(() => resource.value?.access.channels.length || 0)
+const allowedCount = computed(() => resource.value?.access.channels.filter((c) => c !== 'wol').length || 0)
 const totalChannels = computed(() => resource.value?.sessions.length || 0)
 </script>
 
@@ -284,7 +284,7 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button v-if="resource.wolEnabled && allowedCount" class="btn btn-sm" :disabled="waking" @click="wake">
+            <button v-if="resource.wolEnabled" class="btn btn-sm" :disabled="waking" @click="wake">
               <Loader2 v-if="waking" :size="13" class="animate-spin" />
               <Power v-else :size="14" /> {{ waking ? '发送中…' : '网络唤醒' }}
             </button>
@@ -308,7 +308,7 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
 
       <!-- No access -->
       <div v-if="!allowedCount" class="card">
-        <EmptyState :icon="Lock" title="暂无访问权限" description="请联系管理员在「访问控制」中授权。" />
+        <EmptyState :icon="Lock" title="暂无会话权限" description="请联系管理员在「访问控制」中授权。" />
       </div>
 
       <template v-else>

@@ -3,7 +3,7 @@ import net from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { all, get, nowIso, run, tx } from '../lib/db.js'
 import { requireAdmin, requireUser } from '../lib/auth.js'
-import { ApiError, badRequest, replyError } from '../lib/http.js'
+import { ApiError, badRequest, forbidden, replyError } from '../lib/http.js'
 import { audit, safeError } from '../lib/audit.js'
 import { encryptSecret, randomId } from '../lib/crypto.js'
 import {
@@ -621,6 +621,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const row = getResourceRow(id, user)
       const cfg = parseResourceConfig(row) as ServerConfig
+      if (!getEffectiveAccess(user, row).channels.includes('wol')) throw forbidden('没有网络唤醒权限')
       if (row.type !== 'server' || !cfg.mac) throw badRequest('该资源尚未配置 MAC 地址', 'mac_missing')
       try {
         await sendWakeOnLan(cfg.mac)

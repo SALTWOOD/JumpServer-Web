@@ -150,7 +150,7 @@ function open(r: ResourceDTO) {
   router.push(`/app/resources/${r.id}`)
 }
 
-function channelSummary(r: ResourceDTO): Channel[] {
+function channelSummary(r: ResourceDTO) {
   return r.access.channels
 }
 const channelsOfType: Record<ResourceType, Channel[]> = { server: ['desktop', 'shell', 'files'], storage: ['files'], database: ['sql'] }
@@ -293,6 +293,7 @@ function clearFilters() {
         <div class="mt-4 flex items-center justify-between gap-2 border-t pt-3" style="border-color: var(--border)">
           <div class="flex flex-wrap items-center gap-1.5">
             <template v-if="r.access.channels.length">
+              <span v-if="r.wolEnabled" class="badge badge-lime">唤醒</span>
               <span
                 v-for="c in channelsOfType[r.type]"
                 :key="c"

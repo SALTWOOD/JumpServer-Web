@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  UserPlus, UserRound, UsersRound, Pencil, Trash2, Loader2, ShieldCheck, Lock, X, Check, AlertCircle, Monitor, Terminal, FolderOpen, Database,
+  Power, UserPlus, UserRound, UsersRound, Pencil, Trash2, Loader2, ShieldCheck, Lock, X, Check, AlertCircle, Monitor, Terminal, FolderOpen, Database,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import { CHANNEL_META } from '@/lib/labels'
-import { CHANNEL_DESCRIPTION, CHANNELS_BY_TYPE } from '@shared/types'
+import { CHANNEL_DESCRIPTION, CHANNELS_BY_TYPE, PERMISSIONS_BY_TYPE } from '@shared/types'
 import { formatRelative } from '@/lib/format'
-import type { Channel, GrantDTO, GroupDTO, ResourceType, UserDTO } from '@shared/types'
+import type { GrantPermission, GrantDTO, GroupDTO, ResourceType, UserDTO } from '@shared/types'
 
 const props = defineProps<{ resourceId: string; resourceType: ResourceType }>()
 const emit = defineEmits<{ (e: 'update'): void }>()
 const toast = useToast()
 
-const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
+const channelIcons: Record<GrantPermission, any> = { wol: Power, desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
 
 const grants = ref<GrantDTO[]>([])
 const users = ref<UserDTO[]>([])
@@ -24,7 +24,7 @@ const groups = ref<GroupDTO[]>([])
 const loading = ref(true)
 const error = ref('')
 
-const allowedChannels = computed(() => CHANNELS_BY_TYPE[props.resourceType])
+const allowedChannels = computed(() => PERMISSIONS_BY_TYPE[props.resourceType])
 
 async function load() {
   error.value = ''
@@ -54,7 +54,7 @@ const modalOpen = ref(false)
 const editing = ref<GrantDTO | null>(null)
 const subjectType = ref<'user' | 'group'>('group')
 const subjectId = ref('')
-const channels = ref<Channel[]>([])
+const channels = ref<GrantPermission[]>([])
 const saving = ref(false)
 const formError = ref('')
 
@@ -70,7 +70,7 @@ function openAdd() {
   formError.value = ''
   subjectType.value = 'group'
   subjectId.value = ''
-  channels.value = [...allowedChannels.value]
+  channels.value = [...CHANNELS_BY_TYPE[props.resourceType]]
   modalOpen.value = true
 }
 
@@ -86,16 +86,16 @@ function openEdit(g: GrantDTO) {
 function onSubjectTypeChange(t: 'user' | 'group') {
   subjectType.value = t
   subjectId.value = ''
-  channels.value = [...allowedChannels.value]
+  channels.value = [...CHANNELS_BY_TYPE[props.resourceType]]
 }
 
 watch(subjectId, () => {
   if (editing.value) return
   const ex = existingForSubject.value
-  if (ex) channels.value = [...ex.channels]
+  channels.value = [...(ex?.channels ?? CHANNELS_BY_TYPE[props.resourceType])]
 })
 
-function toggleChannel(c: Channel) {
+function toggleChannel(c: GrantPermission) {
   if (channels.value.includes(c)) channels.value = channels.value.filter((x) => x !== c)
   else channels.value = [...channels.value, c]
 }
@@ -108,17 +108,17 @@ async function save() {
     return
   }
   if (!channels.value.length) {
-    formError.value = '请至少选择一种会话通道'
+    formError.value = '请至少选择一种权限'
     return
   }
   saving.value = true
   try {
     if (editing.value) {
       await api.patch(`/api/access/grants/${editing.value.id}`, { channels: channels.value })
-      toast.success('授权通道已更新')
+      toast.success('权限已更新')
     } else {
       await api.post('/api/access/grants', { resourceId: props.resourceId, subjectType: subjectType.value, subjectId: subjectId.value, channels: channels.value })
-      toast.success('已开放所选会话通道')
+      toast.success('已开放所选权限')
     }
     modalOpen.value = false
     await load()
@@ -212,7 +212,7 @@ async function askRemove(g: GrantDTO) {
           </span>
         </div>
         <div class="flex items-center gap-1">
-          <button class="btn btn-ghost btn-icon btn-sm" title="调整通道" @click="openEdit(g)"><Pencil :size="13" /></button>
+          <button class="btn btn-ghost btn-icon btn-sm" title="调整权限" @click="openEdit(g)"><Pencil :size="13" /></button>
           <button
             class="btn btn-sm"
             :class="confirmId === g.id ? 'btn-danger' : 'btn-ghost btn-icon'"
@@ -255,7 +255,7 @@ async function askRemove(g: GrantDTO) {
               <option value="" disabled>请选择…</option>
               <option v-for="o in subjectOptions" :key="o.id" :value="o.id">{{ o.label }} — {{ o.meta }}</option>
             </select>
-            <div v-if="existingForSubject" class="field-hint" style="color: var(--amber)">该对象已有授权，保存将更新其通道。</div>
+            <div v-if="existingForSubject" class="field-hint" style="color: var(--amber)">该对象已有授权，保存将更新其权限。</div>
           </div>
         </template>
 
@@ -269,7 +269,7 @@ async function askRemove(g: GrantDTO) {
         </div>
 
         <div>
-          <div class="field-label">允许的会话通道</div>
+          <div class="field-label">允许的权限</div>
           <div class="grid gap-2">
             <button
               v-for="c in allowedChannels"
@@ -301,7 +301,7 @@ async function askRemove(g: GrantDTO) {
         <button class="btn btn-primary" :disabled="saving" @click="save">
           <Loader2 v-if="saving" :size="14" class="animate-spin" />
           <ShieldCheck v-else :size="14" />
-          {{ saving ? '正在保存…' : editing ? '保存通道' : '确认授权' }}
+          {{ saving ? '正在保存…' : editing ? '保存权限' : '确认授权' }}
         </button>
       </template>
     </UiModal>

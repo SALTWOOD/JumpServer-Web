@@ -1,4 +1,4 @@
-import type { Channel, ResourceStatus, ResourceType } from '@shared/types'
+import type { Channel, GrantPermission, ResourceStatus, ResourceType } from '@shared/types'
 
 export type Tone = 'neutral' | 'lime' | 'cyan' | 'amber' | 'red' | 'violet' | 'blue' | 'green'
 
@@ -8,7 +8,8 @@ export const TYPE_META: Record<ResourceType, { label: string; tone: Tone; color:
   database: { label: '数据库', tone: 'blue', color: 'var(--blue)' },
 }
 
-export const CHANNEL_META: Record<Channel, { label: string; short: string; tone: Tone }> = {
+export const CHANNEL_META: Record<GrantPermission, { label: string; short: string; tone: Tone }> = {
+  wol: { label: '网络唤醒', short: '唤醒', tone: 'amber' },
   desktop: { label: '图形会话', short: '图形', tone: 'violet' },
   shell: { label: '命令行', short: '终端', tone: 'lime' },
   files: { label: '文件管理', short: '文件', tone: 'cyan' },

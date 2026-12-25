@@ -1,6 +1,8 @@
 import {
   CHANNELS_BY_TYPE,
+  PERMISSIONS_BY_TYPE,
   type Channel,
+  type GrantPermission,
   type DatabaseConfig,
   type ResourceAccessInfo,
   type ResourceConfig,
@@ -181,19 +183,19 @@ export function describeSessions(row: ResourceRow, redact = false): SessionDescr
 }
 
 export function getEffectiveAccess(user: SessionUser, resource: Pick<ResourceRow, 'id' | 'type'>): ResourceAccessInfo {
-  const allChannels = CHANNELS_BY_TYPE[resource.type] || []
+  const allChannels = PERMISSIONS_BY_TYPE[resource.type] || []
   if (user.role === 'admin') {
     return { channels: [...allChannels], via: [{ type: 'admin', name: '管理员' }] }
   }
   const via: ResourceAccessInfo['via'] = []
-  const channelSet = new Set<Channel>()
+  const channelSet = new Set<GrantPermission>()
   const direct = all<{ channels: string }>(
     "SELECT channels FROM grants WHERE resource_id = ? AND subject_type = 'user' AND subject_id = ?",
     resource.id,
     user.id,
   )
   for (const g of direct) {
-    const ch = parseJson<Channel[]>(g.channels, [])
+    const ch = parseJson<GrantPermission[]>(g.channels, [])
     ch.forEach((c) => channelSet.add(c))
     via.push({ type: 'direct', name: '直接授权' })
   }
@@ -207,7 +209,7 @@ export function getEffectiveAccess(user: SessionUser, resource: Pick<ResourceRow
     user.id,
   )
   for (const g of groupGrants) {
-    const ch = parseJson<Channel[]>(g.channels, [])
+    const ch = parseJson<GrantPermission[]>(g.channels, [])
     ch.forEach((c) => channelSet.add(c))
     via.push({ type: 'group', name: g.name })
   }
@@ -228,7 +230,7 @@ export function toResourceDTO(row: ResourceRow, user: SessionUser): ResourceDTO 
     status: row.status,
     isDemo: !!row.is_demo,
     config: isAdmin ? cfg : null,
-    wolEnabled: row.type === 'server' && !!(cfg as ServerConfig).mac,
+    wolEnabled: access.channels.includes('wol') && row.type === 'server' && !!(cfg as ServerConfig).mac,
     sessions: describeSessions(row, !isAdmin).filter((session) => access.channels.includes(session.channel)),
     secretSlots: isAdmin ? listSecretSlots(row.id) : [],
     createdAt: row.created_at,
