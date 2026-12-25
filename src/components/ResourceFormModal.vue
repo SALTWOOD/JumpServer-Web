@@ -54,6 +54,7 @@ interface FormState {
     username: string
     database: string
     ssl: boolean
+    memberFullAccess: boolean
     password: string
   }
   desktop: {
@@ -114,7 +115,7 @@ function emptyState(): FormState {
     mac: '',
     storage: { protocol: 's3', endpoint: '', region: 'us-east-1', bucket: '', basePath: '', username: '' },
     store: { accessKeyId: '', secretAccessKey: '', davPassword: '' },
-    database: { host: '', port: '3306', username: '', database: '', ssl: false, password: '' },
+    database: { host: '', port: '3306', username: '', database: '', ssl: false, memberFullAccess: false, password: '' },
     desktop: { enabled: true, id: '', mode: 'public', server: '', relay: '', publicKey: '', directHost: '', directPort: '21118', password: '' },
     shell: {
       enabled: false,
@@ -189,6 +190,7 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
     s.database.username = db.username || ''
     s.database.database = db.database || ''
     s.database.ssl = !!db.ssl
+    s.database.memberFullAccess = !!db.memberFullAccess
     return s
   }
   if (r.type === 'storage') {
@@ -297,6 +299,7 @@ function buildConfig(): ResourceConfig {
       port: Number(d.port) || 3306,
       username: d.username.trim(),
       ssl: d.ssl,
+      memberFullAccess: d.memberFullAccess,
     }
     if (d.database.trim()) out.database = d.database.trim()
     return out
@@ -750,6 +753,8 @@ function close() {
             </div>
           </div>
           <div>
+            <UiSwitch v-model="state.database.memberFullAccess" label="允许授权成员执行任意 SQL 和编辑数据" />
+            <p class="text-xs text-3 mb-3">默认仅允许成员浏览指定库。开启后成员拥有该 MySQL 账户的全部 SQL 权限，请使用专用低权限账户。</p>
             <label class="field-label" for="db-pass">MySQL 密码</label>
             <SecretField v-model="state.database.password" :placeholder="isEdit && configured('database') ? '已由保险库托管，留空则保持不变' : 'MySQL 登录密码'" allow-generate />
             <div v-if="configured('database')" class="field-hint flex items-center gap-1 font-semibold" style="color: var(--green)">

@@ -17,6 +17,14 @@ function requireChannel(user: SessionUser, row: ResourceRow, channel: Channel): 
   }
 }
 
+export function databaseScope(user: SessionUser, row: ResourceRow, requested?: string, write = false) {
+  const cfg = parseResourceConfig(row) as DatabaseConfig
+  if (user.role === 'admin' || cfg.memberFullAccess === true) return { readOnly: false, database: requested }
+  if (write) throw forbidden('当前资源仅允许浏览表数据')
+  if (!cfg.database || (requested && requested !== cfg.database)) throw forbidden('仅允许浏览管理员指定的数据库')
+  return { readOnly: true, database: cfg.database }
+}
+
 // Members navigate a virtual filesystem rooted at the configured directory.
 function filePaths(row: ResourceRow, user: SessionUser) {
   const root = user.role === 'admin' ? '/' : row.type === 'storage' ? storageRootPath(row) : fileRootPath(row)
@@ -350,7 +358,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { database } = req.query as { database?: string }
       const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
-      return reply.send(await getDatabaseSchema(row, dbName(database)))
+      const scope = databaseScope(user, row, dbName(database))
+      const schema = await getDatabaseSchema(row, scope.database, scope.readOnly)
+      return reply.send(scope.readOnly ? { ...schema, readOnly: true, databases: [scope.database] } : schema)
     } catch (err) {
       return replyError(reply, err)
     }
@@ -364,6 +374,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       if (!sql || !String(sql).trim()) throw badRequest('请输入 SQL 语句')
       const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
+      databaseScope(user, row, undefined, true)
       const results: QueryResult[] = await executeQuery(row, String(sql), dbName(database))
       const last = results[results.length - 1]
       const totalRows = results.reduce((a, r) => a + r.rowCount, 0)
@@ -391,7 +402,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       requireChannel(user, row, 'sql')
       const table = tableName(q.table)
       const data = await getTableRows(row, table, {
-        database: dbName(q.database),
+        database: databaseScope(user, row, dbName(q.database)).database,
         limit: positiveInt(q.limit, 50, 200) || 50,
         offset: positiveInt(q.offset, 0, 10_000_000),
       })
@@ -408,6 +419,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const body = (req.body || {}) as { table?: string; database?: string; values?: Record<string, unknown> }
       const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
+      databaseScope(user, row, undefined, true)
       const table = tableName(body.table)
       const result = await insertTableRow(row, table, body.values, dbName(body.database))
       audit(req, { action: 'db.row.insert', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `新增数据行 · 表 ${table} · ${result.affectedRows} 行` })
@@ -424,6 +436,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown>; values?: Record<string, unknown> }
       const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
+      databaseScope(user, row, undefined, true)
       const table = tableName(body.table)
       const result = await updateTableRow(row, table, body.pk, body.values, dbName(body.database))
       audit(req, { action: 'db.row.update', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `更新数据行 · 表 ${table} · ${result.affectedRows} 行` })
@@ -440,6 +453,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown> }
       const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
+      databaseScope(user, row, undefined, true)
       const table = tableName(body.table)
       const result = await deleteTableRow(row, table, body.pk, dbName(body.database))
       audit(req, { action: 'db.row.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除数据行 · 表 ${table} · ${result.affectedRows} 行` })

@@ -9,7 +9,7 @@ import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import type { DatabaseColumn, TableRows } from '@shared/types'
 
-const props = defineProps<{ resourceId: string; table: string; database?: string }>()
+const props = defineProps<{ readOnly?: boolean; resourceId: string; table: string; database?: string }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>()
 const toast = useToast()
 
@@ -31,7 +31,7 @@ const saving = ref(false)
 const dbQuery = computed(() => (props.database ? `&database=${encodeURIComponent(props.database)}` : ''))
 const primaryKey = computed(() => data.value?.primaryKey || [])
 const columns = computed<DatabaseColumn[]>(() => data.value?.columns || [])
-const canEdit = computed(() => primaryKey.value.length > 0 && columns.value.some((c) => c.key !== 'PRI'))
+const canEdit = computed(() => !props.readOnly && primaryKey.value.length > 0 && columns.value.some((c) => c.key !== 'PRI'))
 const total = computed(() => data.value?.total || 0)
 const pageStart = computed(() => (total.value === 0 ? 0 : offset.value + 1))
 const pageEnd = computed(() => Math.min(total.value, offset.value + limit))
@@ -223,7 +223,7 @@ function refresh() {
 <template>
   <div class="flex min-h-0 flex-1 flex-col" style="background: var(--bg)">
     <div class="flex min-h-[46px] shrink-0 flex-wrap items-center gap-2 border-b px-3.5 py-2" style="border-color: var(--border); background: var(--surface)">
-      <button class="btn btn-ghost btn-sm" @click="emit('close')"><ArrowLeft :size="13" /> 返回 SQL</button>
+      <button v-if="!readOnly" class="btn btn-ghost btn-sm" @click="emit('close')"><ArrowLeft :size="13" /> 返回 SQL</button>
       <span class="flex h-7 w-7 items-center justify-center rounded-lg" style="background: var(--amber-soft); color: var(--amber)"><Table2 :size="14" /></span>
       <div class="min-w-0">
         <div class="mono truncate text-[12.5px] font-bold">{{ table }}</div>
@@ -265,7 +265,7 @@ function refresh() {
           <button class="btn btn-sm" @click="load()">重试</button>
         </div>
 
-        <EmptyState v-if="!data.rows.length" :icon="Rows3" title="暂无数据" :description="canEdit ? '点击「新增行」插入第一条数据。' : '该表没有主键，请使用 SQL 命令行写入。'">
+        <EmptyState v-if="!data.rows.length" :icon="Rows3" title="暂无数据" :description="readOnly ? '当前表暂无数据' : canEdit ? '点击「新增行」插入第一条数据。' : '该表没有主键，请使用 SQL 命令行写入。'">
           <button v-if="canEdit" class="btn btn-primary btn-sm" @click="openAdd"><Plus :size="13" /> 新增行</button>
         </EmptyState>
 

@@ -40,7 +40,6 @@ const totalMs = ref(0)
 const editorEl = ref<HTMLElement | null>(null)
 let view: EditorView | null = null
 const langCompartment = new Compartment()
-const historyKey = computed(() => `jump:sql-history:${props.resourceId}`)
 const history = ref<{ sql: string; at: string; ok: boolean; ms: number }[]>([])
 
 const highlight = HighlightStyle.define([
@@ -61,22 +60,6 @@ function langExtension() {
   return sql({ dialect: MySQL, schema: Object.keys(ns).length ? ns : undefined, upperCaseKeywords: true })
 }
 
-function loadHistory() {
-  try {
-    const raw = localStorage.getItem(historyKey.value)
-    if (raw) history.value = JSON.parse(raw)
-  } catch {
-    history.value = []
-  }
-}
-function saveHistory() {
-  try {
-    localStorage.setItem(historyKey.value, JSON.stringify(history.value.slice(0, 12)))
-  } catch {
-    /* ignore */
-  }
-}
-
 async function loadSchema(db?: string) {
   schemaLoading.value = true
   schemaError.value = ''
@@ -84,6 +67,7 @@ async function loadSchema(db?: string) {
     const url = `/api/db/${encodeURIComponent(props.resourceId)}/schema${db ? `?database=${encodeURIComponent(db)}` : ''}`
     const data = await api.get<DatabaseSchema>(url)
     schema.value = data
+    if (data.readOnly) switchView('table')
     if (view) view.dispatch({ effects: langCompartment.reconfigure(langExtension()) })
   } catch (err: any) {
     schemaError.value = err instanceof Error ? err.message : '读取数据库结构失败'
@@ -102,6 +86,7 @@ function openTable(tb: DatabaseTable) {
   viewMode.value = 'table'
 }
 function switchView(mode: 'sql' | 'table') {
+  if (mode === 'sql' && schema.value?.readOnly) return
   viewMode.value = mode
   if (mode === 'table' && !activeTable.value) {
     activeTable.value = tables.value[0]?.name || schema.value?.tables?.[0]?.name || ''
@@ -139,6 +124,7 @@ function insertText(text: string) {
 }
 
 function selectTable(tb: DatabaseTable) {
+  if (schema.value?.readOnly) return openTable(tb)
   const escaped = tb.name.replace(/`/g, '``')
   replaceQuery(`SELECT *\nFROM \`${escaped}\`\nLIMIT 100;`)
 }
@@ -148,6 +134,7 @@ function toggleTable(name: string) {
 }
 
 async function runQuery() {
+  if (schema.value?.readOnly) return
   if (running.value) return
   const sqlText = view ? view.state.doc.toString() : query.value
   if (!sqlText.trim()) {
@@ -170,7 +157,6 @@ async function runQuery() {
     activeResult.value = firstWithRows >= 0 ? firstWithRows : Math.max(0, results.value.length - 1)
     errorMsg.value = ''
     history.value = [{ sql: sqlText, at: new Date().toISOString(), ok: true, ms: totalMs.value }, ...history.value.filter((h) => h.sql !== sqlText)].slice(0, 12)
-    saveHistory()
     if (/^\s*(create|drop|alter|rename|truncate)\b/i.test(sqlText)) loadSchema(selectedDb.value || undefined)
   } catch (err: any) {
     errorMsg.value = err instanceof Error ? err.message : 'SQL 执行失败'
@@ -178,7 +164,6 @@ async function runQuery() {
     hasRun.value = true
     activeResult.value = 0
     history.value = [{ sql: sqlText, at: new Date().toISOString(), ok: false, ms: Math.round(performance.now() - started) }, ...history.value.filter((h) => h.sql !== sqlText)].slice(0, 12)
-    saveHistory()
   } finally {
     running.value = false
   }
@@ -212,7 +197,8 @@ function fullCell(v: string | number | null | undefined): string {
 }
 
 onMounted(() => {
-  loadHistory()
+  // Discard legacy history shared across logins on the same device.
+  try { localStorage.removeItem(`jump:sql-history:${props.resourceId}`) } catch { /* storage disabled */ }
   if (editorEl.value) {
     view = new EditorView({
       state: EditorState.create({
@@ -311,7 +297,7 @@ onBeforeUnmount(() => {
                 <button class="btn btn-ghost btn-icon btn-sm shrink-0 opacity-0 transition-opacity group-hover:opacity-100" title="可视化编辑数据" @click.stop="openTable(tb)">
                   <Table2 :size="13" />
                 </button>
-                <button class="btn btn-ghost btn-icon btn-sm shrink-0 opacity-0 transition-opacity group-hover:opacity-100" title="生成查询语句" @click.stop="selectTable(tb)">
+                <button class="btn btn-ghost btn-icon btn-sm shrink-0 opacity-0 transition-opacity group-hover:opacity-100" v-if="!schema?.readOnly" title="生成查询语句" @click.stop="selectTable(tb)">
                   <CirclePlay :size="13" />
                 </button>
               </div>
@@ -350,8 +336,8 @@ onBeforeUnmount(() => {
           <span class="badge badge-amber ml-1"><span class="dot" /> {{ selectedDb || schema?.database || 'default' }}</span>
 
           <div class="seg-tabs ml-2">
-            <button type="button" :class="viewMode === 'table' ? 'on' : ''" @click="switchView('table')"><Table2 :size="12" class="mr-1 inline" /> 可视化编辑</button>
-            <button type="button" :class="viewMode === 'sql' ? 'on' : ''" @click="switchView('sql')"><Terminal :size="12" class="mr-1 inline" /> SQL 命令行</button>
+            <button type="button" :class="viewMode === 'table' ? 'on' : ''" @click="switchView('table')"><Table2 :size="12" class="mr-1 inline" /> {{ schema?.readOnly ? '只读浏览' : '可视化编辑' }}</button>
+            <button v-if="!schema?.readOnly" type="button" :class="viewMode === 'sql' ? 'on' : ''" @click="switchView('sql')"><Terminal :size="12" class="mr-1 inline" /> SQL 命令行</button>
           </div>
 
           <div class="ml-auto flex flex-wrap items-center gap-1.5">
@@ -360,7 +346,7 @@ onBeforeUnmount(() => {
               <template #trigger>
                 <button class="btn btn-sm"><Table2 :size="13" /> 数据表</button>
               </template>
-              <div class="menu-label">选择表并生成查询</div>
+              <div class="menu-label">{{ schema?.readOnly ? '选择数据表' : '选择表并生成查询' }}</div>
               <div class="max-h-[240px] overflow-y-auto">
                 <button v-for="tb in tables.slice(0, 60)" :key="tb.name" class="menu-item" @click="selectTable(tb)">
                   <Table2 :size="13" /> <span class="truncate">{{ tb.name }}</span>
@@ -369,7 +355,7 @@ onBeforeUnmount(() => {
               </div>
             </UiMenu>
 
-            <UiMenu :width="320">
+            <UiMenu v-if="!schema?.readOnly" :width="320">
               <template #trigger>
                 <button class="btn btn-sm" :disabled="!history.length"><History :size="13" /> 历史</button>
               </template>
@@ -386,8 +372,8 @@ onBeforeUnmount(() => {
               </div>
             </UiMenu>
 
-            <button class="btn btn-ghost btn-icon btn-sm" title="清空编辑器" @click="clearEditor"><Eraser :size="14" /></button>
-            <button class="btn btn-primary btn-sm" :disabled="running" @click="runQuery">
+            <button v-if="!schema?.readOnly" class="btn btn-ghost btn-icon btn-sm" title="清空编辑器" @click="clearEditor"><Eraser :size="14" /></button>
+            <button v-if="!schema?.readOnly" class="btn btn-primary btn-sm" :disabled="running" @click="runQuery">
               <Loader2 v-if="running" :size="13" class="animate-spin" />
               <Play v-else :size="13" />
               {{ running ? '执行中…' : '运行' }}
@@ -398,6 +384,7 @@ onBeforeUnmount(() => {
 
         <!-- visual table editor -->
         <TableDataEditor
+          :read-only="schema?.readOnly"
           v-if="viewMode === 'table' && activeTable"
           :resource-id="resourceId"
           :table="activeTable"

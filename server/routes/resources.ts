@@ -281,6 +281,7 @@ function normalizeDatabase(input: any): DatabaseConfig {
     username: username.slice(0, 120),
     ...(str(raw.database) ? { database: str(raw.database).slice(0, 120) } : {}),
     ssl: !!raw.ssl,
+    memberFullAccess: raw.memberFullAccess === true,
   }
 }
 

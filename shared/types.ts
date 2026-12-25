@@ -119,6 +119,7 @@ export interface DatabaseConfig {
   username: string
   database?: string
   ssl?: boolean
+  memberFullAccess?: boolean
 }
 
 export type ResourceConfig = ServerConfig | StorageConfig | DatabaseConfig
@@ -374,6 +375,7 @@ export interface DatabaseTable {
 }
 
 export interface DatabaseSchema {
+  readOnly?: boolean
   database: string
   tables: DatabaseTable[]
   databases?: string[]

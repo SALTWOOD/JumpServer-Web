@@ -113,6 +113,63 @@ function mysqlError(err: any): ApiError {
   return new ApiError(502, `MySQL 操作失败`, 'mysql_error')
 }
 
+// mysql2's promise query buffers the entire result. Consume the underlying
+// driver's row events and close this single-use connection on overflow.
+export function boundedQuery(conn: mysql.Connection, sql: string, values: unknown[] = [], consoleQuery = false) {
+  const raw = (conn as unknown as { connection: import('mysql2').Connection & { stream: import('node:stream').Duplex } }).connection
+  return new Promise<[unknown, mysql.FieldPacket[], boolean]>((resolve, reject) => {
+    const rows: unknown[] = []
+    let fields: mysql.FieldPacket[] | undefined
+    let header: unknown
+    let bytes = 0
+    let done = false
+    const finish = (error?: unknown, truncated = false) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (error || truncated) {
+        conn.destroy()
+        raw.stream.destroy()
+      }
+      if (error) reject(error)
+      else resolve([header ?? rows, fields || [], truncated])
+    }
+    const timer = setTimeout(() => finish(badRequest('数据库操作超时', 'query_timeout')), 20_000)
+    let query: ReturnType<typeof raw.query>
+    try {
+      query = raw.query(sql, values)
+    } catch (err) {
+      return finish(err)
+    }
+    query.on('error', finish)
+    query.on('fields', (packet) => {
+      if (fields || header) return finish(badRequest('不支持多个结果集'))
+      if (Array.isArray(packet)) fields = packet
+    })
+    query.on('result', (row) => {
+      if (done) return
+      if (!fields) {
+        header = row
+        return
+      }
+      if (consoleQuery && rows.length >= 1000) return finish(undefined, true)
+      try {
+        for (const value of Object.values(row)) {
+          bytes += 8 + (Buffer.isBuffer(value) ? value.length : Buffer.byteLength(JSON.stringify(value) ?? ''))
+          if (bytes > 8 * 1024 * 1024) break
+        }
+      } catch {
+        return finish(badRequest('结果无法序列化'))
+      }
+      if (rows.length >= 20_000 || bytes > 8 * 1024 * 1024) {
+        return finish(badRequest('结果集过大，请缩小查询范围', 'result_too_large'))
+      }
+      rows.push(row)
+    })
+    query.on('end', () => finish())
+  })
+}
+
 async function openMysql(row: ResourceRow, database?: string): Promise<mysql.Connection> {
   const cfg = parseResourceConfig(row) as DatabaseConfig
   const secret = requireVaultSecret(row.id, 'database')
@@ -134,7 +191,7 @@ async function openMysql(row: ResourceRow, database?: string): Promise<mysql.Con
 // ---------------------------------------------------------------------------
 // Schema
 // ---------------------------------------------------------------------------
-export async function getDatabaseSchema(row: ResourceRow, requestedDatabase?: string): Promise<DatabaseSchema> {
+export async function getDatabaseSchema(row: ResourceRow, requestedDatabase?: string, singleDatabase = false): Promise<DatabaseSchema> {
   if (row.type !== 'database') throw badRequest('该资源不是数据库')
   const cfg = parseResourceConfig(row) as DatabaseConfig
   if (isDemo(row)) {
@@ -174,20 +231,20 @@ export async function getDatabaseSchema(row: ResourceRow, requestedDatabase?: st
   let conn: mysql.Connection | null = null
   try {
     conn = await openMysql(row, requestedDatabase)
-    const [dbRows] = await conn.query('SHOW DATABASES')
+    const [dbRows] = singleDatabase && cfgDb ? [[{ Database: cfgDb }]] : await boundedQuery(conn, 'SHOW DATABASES')
     const databases = (dbRows as any[])
       .map((r) => String(Object.values(r)[0]))
       .filter((d) => !['information_schema', 'performance_schema', 'mysql', 'sys'].includes(d))
     const database = cfgDb || databases[0] || ''
     if (!database) return { database: '', tables: [], databases }
-    const [tableRows] = await conn.query(`SHOW TABLES FROM ${quoteIdent(database)}`)
+    const [tableRows] = await boundedQuery(conn, `SHOW TABLES FROM ${quoteIdent(database)}`)
     const tableNames = (tableRows as any[]).map((r) => String(Object.values(r)[0]))
-    const [colRows] = await conn.query(
+    const [colRows] = await boundedQuery(conn,
       `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA
        FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`,
       [database],
     )
-    const [estRows] = await conn.query(
+    const [estRows] = await boundedQuery(conn,
       'SELECT TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?',
       [database],
     )
@@ -318,7 +375,7 @@ export async function executeQuery(row: ResourceRow, sql: string, database?: str
   try {
     conn = await openMysql(row, database)
     const started = performance.now()
-    const [result, fields] = await conn.query({ sql: text, timeout: 20000 })
+    const [result, fields, truncated] = await boundedQuery(conn, text, [], true)
     const durationMs = performance.now() - started
     const command = sqlCommand(text)
     if (Array.isArray(result)) {
@@ -327,11 +384,11 @@ export async function executeQuery(row: ResourceRow, sql: string, database?: str
       return [
         {
           columns: cols,
-          rows: allRows.slice(0, 1000),
+          rows: allRows,
           rowCount: allRows.length,
           durationMs,
           command: command === 'WITH' ? 'SELECT' : command,
-          message: allRows.length > 1000 ? `结果已截断为前 1000 行（共 ${allRows.length} 行）` : undefined,
+          message: truncated ? '结果已截断为前 1000 行' : undefined,
         },
       ]
     }
@@ -434,7 +491,7 @@ export async function getTableRows(
   if (row.type !== 'database') throw badRequest('该资源不是数据库')
   const limit = Math.min(200, Math.max(1, Math.floor(Number(opts.limit) || 50)))
   const offset = Math.max(0, Math.floor(Number(opts.offset) || 0))
-  const schema = await getDatabaseSchema(row, opts.database)
+  const schema = await getDatabaseSchema(row, opts.database, true)
   const table = findTable(schema, tableName)
   const pks = pkColumns(table)
   const order = pks.length ? ` ORDER BY ${pks.map(quoteIdent).join(', ')}` : ''
@@ -468,9 +525,9 @@ export async function getTableRows(
   let conn: mysql.Connection | null = null
   try {
     conn = await openMysql(row, opts.database)
-    const [countRows] = await conn.query(`SELECT COUNT(*) AS c FROM ${quoteIdent(table.name)}`)
+    const [countRows] = await boundedQuery(conn, `SELECT COUNT(*) AS c FROM ${quoteIdent(table.name)}`)
     const total = Number((countRows as any[])?.[0]?.c || 0)
-    const [rows] = await conn.query(sql, [limit, offset])
+    const [rows] = await boundedQuery(conn, sql, [limit, offset])
     return {
       database: schema.database,
       table: table.name,
@@ -515,7 +572,7 @@ export async function insertTableRow(
   let conn: mysql.Connection | null = null
   try {
     conn = await openMysql(row, database)
-    const [res] = await conn.query(sql, picked.values)
+    const [res] = await boundedQuery(conn, sql, picked.values)
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), insertId: header.insertId ?? null, message: `已新增 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
@@ -554,7 +611,7 @@ export async function updateTableRow(
   let conn: mysql.Connection | null = null
   try {
     conn = await openMysql(row, database)
-    const [res] = await conn.query(sql, params)
+    const [res] = await boundedQuery(conn, sql, params)
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), message: `已更新 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
@@ -590,7 +647,7 @@ export async function deleteTableRow(
   let conn: mysql.Connection | null = null
   try {
     conn = await openMysql(row, database)
-    const [res] = await conn.query(sql, pk.values)
+    const [res] = await boundedQuery(conn, sql, pk.values)
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), message: `已删除 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
