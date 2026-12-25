@@ -248,7 +248,7 @@ try {
 
     const meta = parse(await anon.req('GET', '/api/meta'))
     check('GET /api/meta reports demo mode + seeded workspace', meta.demoMode === true && meta.needsSetup === false, JSON.stringify(meta).slice(0, 180))
-    check('meta exposes rpID without version', typeof meta.rpID === 'string' && !!meta.rpID && !('version' in meta))
+    check('anonymous meta only exposes setup and demo state', Object.keys(meta).sort().join() === 'demoMode,needsSetup')
 
     const dash = await anon.req('GET', '/api/dashboard')
     check('unauthenticated /api/dashboard → 401', dash.statusCode === 401, `got ${dash.statusCode}`)
@@ -364,8 +364,8 @@ try {
         os: 'Ubuntu 24.04 LTS',
         address: '10.99.0.9',
         desktop: { protocol: 'rustdesk', rustdesk: { id: '555 000 111', mode: 'public' } },
-        shell: { protocol: 'ssh', host: '10.99.0.9', port: 22, username: 'ops', authType: 'password', term: 'xterm-256color' },
-        files: { protocol: 'sftp', host: '10.99.0.9', port: 22, username: 'ops', rootPath: '/srv', authType: 'password' },
+        shell: { protocol: 'ssh', host: '10.99.0.9', hostFingerprint: 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', port: 22, username: 'ops', authType: 'password', term: 'xterm-256color' },
+        files: { protocol: 'sftp', host: '10.99.0.9', hostFingerprint: 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', port: 22, username: 'ops', rootPath: '/srv', authType: 'password' },
       },
       secrets: {
         desktop: { slot: 'desktop', kind: 'password', value: adminSecret },
@@ -423,6 +423,12 @@ try {
     })
     check('shell protocol telnet rejected → 400', telnetShell.statusCode === 400, `got ${telnetShell.statusCode}`)
 
+    for (const [slot, protocol] of [['shell', 'ssh'], ['files', 'sftp']]) {
+      const invalid = await admin.req('POST', '/api/resources', {
+        payload: { type: 'server', name: 'qa-invalid-pin', config: { [slot]: { protocol, host: 'localhost', username: 'ops', hostFingerprint: 'invalid' } } },
+      })
+      check(protocol + ' rejects invalid host fingerprint', invalid.statusCode === 400 && invalid.body.includes('SHA256'))
+    }
     const sshNoHost = await admin.req('POST', '/api/resources', {
       payload: { type: 'server', name: 'qa-ssh-nohost', config: { shell: { protocol: 'ssh', username: 'ops' } } },
     })
@@ -555,7 +561,12 @@ try {
 
     const grantWol = await admin.req('POST', '/api/access/grants', { payload: { resourceId: wolId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
     check('grant desktop access to WOL resource', grantWol.statusCode === 200)
+    check('desktop grant alone hides WOL', parse(await member.req('GET', '/api/resources/' + wolId)).resource?.wolEnabled === false)
+    check('desktop grant alone cannot wake', (await member.req('POST', '/api/resources/' + wolId + '/wol')).statusCode === 403)
+    const wakeOnly = await admin.req('PATCH', '/api/access/grants/' + parse(grantWol).grant.id, { payload: { channels: ['wol'] } })
+    check('explicit WOL grant accepted', wakeOnly.statusCode === 200)
     const memberWolView = await member.req('GET', `/api/resources/${wolId}`)
+    check('WOL alone grants no sessions', parse(memberWolView).resource.sessions.length === 0)
     check('member view exposes wolEnabled but hides MAC', memberWolView.statusCode === 200 && parse(memberWolView).resource?.wolEnabled === true && parse(memberWolView).resource?.config === null && !memberWolView.body.includes('12:34:56:78:9A:BC'), memberWolView.body.slice(0, 200))
 
     const udp = dgram.createSocket('udp4')
@@ -613,7 +624,7 @@ try {
 
     check('member GET /api/users → 403', (await member.req('GET', '/api/users')).statusCode === 403)
     const memberGroups = await member.req('GET', '/api/groups')
-    check('member GET /api/groups → 200 read-only group list', memberGroups.statusCode === 200 && Array.isArray(parse(memberGroups).groups))
+    check('member GET /api/groups → 403', memberGroups.statusCode === 403 && !parse(memberGroups).groups)
     check('member POST /api/groups → 403', (await member.req('POST', '/api/groups', { payload: { name: 'no' } })).statusCode === 403)
     check('member GET /api/audit → 403', (await member.req('GET', '/api/audit')).statusCode === 403)
     check('member GET /api/settings → 403', (await member.req('GET', '/api/settings')).statusCode === 403)
@@ -842,6 +853,20 @@ try {
     check('member without sql grant cannot run SQL → 404', deniedQuery.statusCode === 404, `got ${deniedQuery.statusCode}`)
     const deniedRows = await member.req('GET', '/api/db/res_order_db/rows?table=orders')
     check('member without sql grant cannot read rows → 404', deniedRows.statusCode === 404, `got ${deniedRows.statusCode}`)
+
+    const dbGrant = await admin.req('POST', '/api/access/grants', {
+      payload: { resourceId: 'res_order_db', subjectType: 'user', subjectId: 'usr_chen', channels: ['sql'] },
+    })
+    const memberDb = '/api/db/res_order_db'
+    const limited = parse(await member.req('GET', memberDb + '/schema'))
+    check('member database grant defaults to scoped browsing', limited.readOnly && limited.databases.join() === 'shop')
+    check('member can browse rows', (await member.req('GET', memberDb + '/rows?table=orders')).statusCode === 200)
+    check('member cannot switch database', (await member.req('GET', memberDb + '/schema?database=other')).statusCode === 403)
+    for (const [method, suffix] of [['POST', '/query'], ['POST', '/rows'], ['PATCH', '/rows'], ['POST', '/rows/delete']] as const) {
+      const blocked = await member.req(method, memberDb + suffix, { payload: { table: 'orders', sql: 'SELECT 1' } })
+      check('browse-only rejects ' + method + suffix, blocked.statusCode === 403)
+    }
+    await admin.req('DELETE', '/api/access/grants/' + parse(dbGrant).grant.id)
 
     // ---- Schema ----
     const schemaRes = await admin.req('GET', '/api/db/res_order_db/schema')
