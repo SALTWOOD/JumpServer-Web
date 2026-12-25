@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { all, get, nowIso, run } from './db.js'
 import { randomToken, sha256hex } from './crypto.js'
 import { clientIp, clientUa, forbidden, unauthorized } from './http.js'
-import { IS_PROD, SESSION_TTL_DAYS } from '../config.js'
+import { DEMO_MODE, IS_PROD, SESSION_TTL_DAYS } from '../config.js'
 import type { SessionUser } from '../../shared/types.js'
 
 declare module 'fastify' {
@@ -95,7 +95,7 @@ export function resolveSession(req: FastifyRequest): SessionUser | null {
     hash,
   )
   if (!row) return null
-  if (new Date(row.expires_at).getTime() < Date.now() || row.status !== 'active') {
+  if (new Date(row.expires_at).getTime() < Date.now() || row.status !== 'active' || (row.is_demo && !DEMO_MODE)) {
     run('DELETE FROM auth_sessions WHERE token_hash = ?', hash)
     return null
   }

@@ -6,7 +6,7 @@
   "description": "Jump — Passkey-first web jump server and access control plane",
   "scripts": {
     "dev": "concurrently -k -n API,WEB -c green,cyan \"pnpm dev:api\" \"pnpm dev:web\"",
-    "dev:api": "cross-env JUMP_DEMO_MODE=1 tsx watch server/index.ts",
+    "dev:api": "tsx watch server/index.ts",
     "dev:web": "vite --host localhost --port 5173",
     "build": "vite build",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",

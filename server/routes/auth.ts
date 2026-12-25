@@ -8,7 +8,8 @@ import {
 import { all, get, nowIso, run, setSetting, tx } from '../lib/db.js'
 import { createAuthSession, destroyAuthSession, requireUser, toSessionUser, userHasPasskey } from '../lib/auth.js'
 import { randomId, randomToken } from '../lib/crypto.js'
-import { ApiError, badRequest, clientIp, conflict, forbidden, notFound, replyError, reqOrigin, rpFromRequest, unauthorized } from '../lib/http.js'
+import { createAuthLimit } from '../lib/auth-limit.js'
+import { ApiError, badRequest, clientIp, conflict, forbidden, notFound, replyError, rpFromRequest, unauthorized } from '../lib/http.js'
 import { audit, safeError } from '../lib/audit.js'
 import { APP_NAME, DEMO_MODE } from '../config.js'
 import { getSetting } from '../lib/db.js'
@@ -109,7 +110,7 @@ async function verifyRegistration(req: any, challenge: ChallengeRow, body: any):
       expectedChallenge: challenge.challenge,
       expectedOrigin: challenge.origin,
       expectedRPID: challenge.rp_id,
-      requireUserVerification: false,
+      requireUserVerification: true,
     })
   } catch (err) {
     throw new ApiError(400, passkeyErrorMessage(err), 'passkey_verification_failed')
@@ -138,7 +139,7 @@ async function registerPasskey(req: any, reply: any, body: any, kind: ChallengeR
       userID: new TextEncoder().encode(userId),
       attestationType: 'none',
       timeout: 60000,
-      authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
     })
     const challengeId = storeChallenge({
       challenge: options.challenge,
@@ -169,7 +170,7 @@ async function registerPasskey(req: any, reply: any, body: any, kind: ChallengeR
       userID: new TextEncoder().encode(userId),
       attestationType: 'none',
       timeout: 60000,
-      authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
     })
     const challengeId = storeChallenge({
       challenge: options.challenge,
@@ -195,7 +196,7 @@ async function registerPasskey(req: any, reply: any, body: any, kind: ChallengeR
     attestationType: 'none',
     timeout: 60000,
     excludeCredentials: existing.map((c) => ({ id: c.id, transports: JSON.parse(c.transports || '[]') })),
-    authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   })
   const challengeId = storeChallenge({
     challenge: options.challenge,
@@ -283,21 +284,20 @@ async function verifyPasskeyRegistration(req: any, reply: any, body: any, kind: 
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
+  const limited = { onRequest: createAuthLimit() }
   app.get('/api/meta', async (req, reply) => {
     const count = Number(get<{ c: number }>('SELECT COUNT(*) AS c FROM users')?.c || 0)
-    const { rpID } = rpFromRequest(req)
     return reply.send({
       needsSetup: count === 0,
-      demoMode: DEMO_MODE,
-      workspaceName: getSetting('workspace.name', ''),
-      rpID,
-      secure: reqOrigin(req).startsWith('https://'),
+      ...(DEMO_MODE && { demoMode: true }),
+      ...(req.user && { workspaceName: getSetting('workspace.name', '') }),
     })
   })
 
   app.get('/api/auth/session', async (req, reply) => {
+    if (!req.user) return reply.send({ user: null })
     return reply.send({
-      user: req.user || null,
+      user: req.user,
       workspaceName: getSetting('workspace.name', '工作空间'),
       demoMode: DEMO_MODE,
     })
@@ -312,14 +312,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // ---- First-run setup ----
-  app.post('/api/auth/setup/options', async (req, reply) => {
+  app.post('/api/auth/setup/options', limited, async (req, reply) => {
     try {
       return await registerPasskey(req, reply, req.body || {}, 'setup')
     } catch (err) {
       return replyError(reply, err)
     }
   })
-  app.post('/api/auth/setup/verify', async (req, reply) => {
+  app.post('/api/auth/setup/verify', limited, async (req, reply) => {
     try {
       return await verifyPasskeyRegistration(req, reply, req.body || {}, 'setup')
     } catch (err) {
@@ -328,13 +328,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // ---- Passkey-only login (discoverable credentials, no username field) ----
-  app.post('/api/auth/login/options', async (req, reply) => {
+  app.post('/api/auth/login/options', limited, async (req, reply) => {
     try {
       const { origin, rpID } = rpFromRequest(req)
       const options = await generateAuthenticationOptions({
         rpID,
         allowCredentials: [],
-        userVerification: 'preferred',
+        userVerification: 'required',
         timeout: 60000,
       })
       const challengeId = storeChallenge({ challenge: options.challenge, type: 'login', userId: null, payload: {}, origin, rpID })
@@ -344,7 +344,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
-  app.post('/api/auth/login/verify', async (req, reply) => {
+  app.post('/api/auth/login/verify', limited, async (req, reply) => {
     try {
       const body = (req.body || {}) as any
       const challenge = loadChallenge(body.challengeId, 'login')
@@ -352,7 +352,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const cred = get<any>('SELECT * FROM webauthn_credentials WHERE id = ?', credId)
       if (!cred) throw unauthorized('该 Passkey 尚未在此工作空间注册', 'passkey_unknown')
       const userRow = get<any>('SELECT * FROM users WHERE id = ?', cred.user_id)
-      if (!userRow) throw unauthorized('账号不存在', 'user_missing')
+      if (!userRow || (userRow.is_demo && !DEMO_MODE)) throw unauthorized('账号不存在', 'user_missing')
       if (userRow.status !== 'active') {
         run('DELETE FROM webauthn_challenges WHERE id = ?', challenge.id)
         audit(null, { actorId: userRow.id, actorName: userRow.name, action: 'auth.login', category: 'auth', targetType: 'user', targetId: userRow.id, targetName: userRow.name, detail: '账号已停用，Passkey 登录被拒绝', status: 'denied', ip: clientIp(req) })
@@ -371,7 +371,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             counter: Number(cred.counter || 0),
             transports: JSON.parse(cred.transports || '[]'),
           },
-          requireUserVerification: false,
+          requireUserVerification: true,
         })
       } catch (err) {
         audit(null, { actorId: userRow.id, actorName: userRow.name, action: 'auth.login', category: 'auth', targetType: 'user', targetId: userRow.id, targetName: userRow.name, detail: `Passkey 验证失败：${safeError(err)}`, status: 'failed', ip: clientIp(req) })
@@ -398,7 +398,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // ---- Invite acceptance ----
-  app.get('/api/invites/:token', async (req, reply) => {
+  app.get('/api/invites/:token', limited, async (req, reply) => {
     try {
       const { token } = req.params as { token: string }
       const invite = get<any>('SELECT * FROM invites WHERE token = ?', token)
@@ -421,7 +421,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
-  app.post('/api/invites/:token/register/options', async (req, reply) => {
+  app.post('/api/invites/:token/register/options', limited, async (req, reply) => {
     try {
       const { token } = req.params as { token: string }
       return await registerPasskey(req, reply, { ...(req.body || {}), token }, 'invite')
@@ -429,7 +429,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       return replyError(reply, err)
     }
   })
-  app.post('/api/invites/:token/register/verify', async (req, reply) => {
+  app.post('/api/invites/:token/register/verify', limited, async (req, reply) => {
     try {
       const { token } = req.params as { token: string }
       return await verifyPasskeyRegistration(req, reply, { ...(req.body || {}), token }, 'invite')
