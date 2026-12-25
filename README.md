@@ -108,7 +108,7 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 - 在资源的「编辑配置」中填写 **MAC 地址**（支持 `AA:BB:CC:DD:EE:FF`、`AA-BB-...`、`AABB.CCDD.EEFF` 或 12 位十六进制），保存时统一规范化为大写冒号格式；组播、全零地址会被拒绝。
 - 拥有该资源任意会话通道授权（或管理员）的用户可在资源详情页点击「网络唤醒」，后端通过 UDP 广播发送 102 字节 WOL 魔术包（6 × `0xFF` + 16 × MAC）；无权限或未配置 MAC 分别返回 `403` / `400 mac_missing`。
 - 成员 DTO 只返回 `wolEnabled`，不暴露 MAC 地址；唤醒操作写入审计（`resource.wol`，不记录 MAC）。
-- 发送目标由 `JUMP_WOL_BROADCAST`（默认 `255.255.255.255`）与 `JUMP_WOL_PORT`（默认 `9`）控制；Jump 后端必须与目标主机处于同一广播域，或把广播地址设为该网段定向广播地址（如 `192.168.0.255`）。目标主机需在 BIOS / 网卡设置中开启 Wake-on-LAN。
+- 发送目标由 `JUMP_WOL_BROADCAST`（默认 `255.255.255.255`）与 `JUMP_WOL_PORT`（默认 `9`）控制；实际发送进程（原生 Jump 或 Compose 的 Relay）应与目标主机处于同一广播域，或把广播地址设为该网段定向广播地址（如 `192.168.0.255`）。目标主机需在 BIOS / 网卡设置中开启 Wake-on-LAN。
 
 ### 演示沙箱
 
@@ -170,6 +170,7 @@ pnpm start:demo
 | `JUMP_RUSTDESK_DEBUG` | — | 设为 `1` 时在服务端控制台输出 RustDesk 桥接诊断日志（不发送给浏览器） |
 | `JUMP_COOKIE_SECURE` | — | 设为 `1` 强制会话 Cookie 带 `Secure`（HTTPS 反代已自动识别时可省略） |
 | `JUMP_WOL_BROADCAST` | `255.255.255.255` | WOL 魔术包发送的广播地址（可设为目标网段定向广播，如 `192.168.0.255`） |
+| `JUMP_WOL_SOCKET` | 未设置 | 留空时原生 UDP 直发。Compose 默认使用 `/run/jump-wol/relay.sock`，发送失败不会回退到直发 |
 | `JUMP_WOL_PORT` | `9` | WOL 魔术包目标 UDP 端口 |
 | `JUMP_TRUST_PROXY` | `0` | 仅在隔离的单层反代后设置为 `1`。默认仅信任回环地址，可用 `JUMP_PROXY_CIDR` 指定代理 IP 或 CIDR。代理必须覆盖所有 X-Forwarded-* 头，生产请求必须为 HTTPS |
 
@@ -200,7 +201,7 @@ JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="${JUMP_MASTER_KEY:?请先注入固定主密钥
 
 ### Docker Compose 部署
 
-将公网域名指向主机，开放 TCP 80、443。首次初始化前用防火墙限制 443 仅管理员可访问，保留 80 供证书验证。Caddy 自动申请证书并代理 WebSocket。Jump 不发布宿主机端口。
+将域名指向已有的 HTTPS 反向代理。模板不包含代理，也不发布 Jump 端口。将代理接入 Compose 默认网络，指定其固定地址为 `172.30.86.2`，或按实际代理地址调整 `JUMP_PROXY_CIDR`。代理转发至 `jump:3000`，覆盖 X-Forwarded-* 头并支持 WebSocket。首次初始化前只允许管理员访问。
 
 ```bash
 # 仅首次新建部署时执行，已有 .env 时请合并变量
@@ -208,14 +209,24 @@ umask 077
 cp -n .env.compose.example .env
 openssl rand -base64 32
 # 将生成的密钥填入 .env 的 JUMP_MASTER_KEY，并填写纯域名 JUMP_DOMAIN
+mkdir -p data  # 新部署确保容器 node 用户（UID 1000）可写 ./data
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
 ```
 
-通过 `https://你的域名/setup` 注册首个管理员后再开放访问。使用单实例，SQLite 位于 `jump_data` 卷，证书位于 `caddy_data`。备份前停止 Jump 或使用 SQLite 在线备份。主密钥单独保管，升级和恢复时沿用原密钥。迁移旧实例时需同时迁移数据库及对应主密钥。避免执行会删除卷的 `docker compose down -v`。
+通过 `https://你的域名/setup` 注册首个管理员后再开放访问。使用单实例，SQLite 位于宿主机 `./data`。备份前停止 Jump 或使用 SQLite 在线备份。主密钥单独保管，升级和恢复时沿用原密钥。迁移旧实例时需同时迁移数据库及对应主密钥。避免执行会删除卷的 `docker compose down -v`。
 
-模板使用 `172.30.86.0/24`。如与现有网络冲突，同步调整子网、Caddy 固定地址和 `JUMP_PROXY_CIDR`。容器必须能路由到目标资源，跨网段 WOL 需另行配置网络。
+模板使用 `172.30.86.0/24`。如与现有网络冲突，同步调整子网、代理固定地址和 `JUMP_PROXY_CIDR`。容器必须能路由到目标资源。
+
+#### Compose 下的 WOL Relay
+
+默认面向原生 Linux Docker Engine。Jump 保持桥接网络，只读挂载专用卷 `wol_socket`。独立的 `wol-relay` 容器使用宿主机网络，不监听 TCP 端口，不挂载数据库或主密钥。两者均以 UID 1000 运行。不要将 Socket 卷挂载给其他服务，能连接它的进程可以请求唤醒任意有效单播 MAC。
+
+- 原生部署留空 `JUMP_WOL_SOCKET` 即沿用 UDP 直发，无需启动 Relay。
+- Compose 已指定 Socket。Jump 校验资源授权后从后台读取 MAC，通过 Socket 请求 Relay。只有 Relay 读取广播地址及端口。多网卡宿主机建议在 `.env` 明确填写物理网段广播地址，例如 `192.168.1.0/24` 填 `JUMP_WOL_BROADCAST=192.168.1.255`，端口默认 9。修改后执行 `docker compose up -d --build`。
+- `docker compose ps` 应显示两个服务健康。健康检查只验证进程和 Socket，不发送唤醒包。发送失败返回 `502 wol_send_failed`，检查 `docker compose logs wol-relay` 和卷权限。成功仅表示 UDP 已发送，仍需实机验证网卡、BIOS 和 VLAN。Docker Desktop 的虚拟网络不保证物理 LAN 广播可达。
+- `pnpm test` 用独立 Relay 进程和本地 UDP 接收器验证魔术包、非法请求拒绝和断线不回退。Linux/macOS 使用 Unix Socket，Windows 使用命名管道。
 
 ## 5. 安全模型
 

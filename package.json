@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "typecheck": "vue-tsc --noEmit",
-    "test": "tsx tests/api.test.ts && tsx tests/production.test.ts",
+    "test": "tsx tests/api.test.ts && tsx tests/production.test.ts && tsx tests/wol-relay.test.ts",
     "start:demo": "cross-env NODE_ENV=preview PORT=3000 HOST=127.0.0.1 JUMP_DATA_DIR=data/preview JUMP_DEMO_MODE=1 tsx server/index.ts"
   },
   "dependencies": {

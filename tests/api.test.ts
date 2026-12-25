@@ -23,6 +23,7 @@ process.env.JUMP_DEMO_MODE = '1'
 process.env.JUMP_DATA_DIR = TMP
 process.env.JUMP_MASTER_KEY = Buffer.alloc(32, 7).toString('base64')
 process.env.NODE_ENV = 'test'
+delete process.env.JUMP_WOL_SOCKET
 
 const { buildApp } = await import('../server/app.js')
 const { startFakeRustDesk } = await import('./fake-rustdesk.js')

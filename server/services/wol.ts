@@ -1,3 +1,4 @@
+import { request } from 'node:http'
 import dgram from 'node:dgram'
 
 export interface WakeOnLanResult {
@@ -33,7 +34,7 @@ function wolTarget(opts: { broadcast?: string; port?: number }): WakeOnLanResult
 }
 
 /** 通过 UDP 广播发送 WOL 魔术包（6×0xFF + 16×MAC，共 102 字节）。 */
-export async function sendWakeOnLan(mac: string, opts: { broadcast?: string; port?: number } = {}): Promise<WakeOnLanResult> {
+export async function sendDirectWakeOnLan(mac: string, opts: { broadcast?: string; port?: number } = {}): Promise<WakeOnLanResult> {
   const packet = buildMagicPacket(mac)
   const target = wolTarget(opts)
   await new Promise<void>((resolve, reject) => {
@@ -63,4 +64,28 @@ export async function sendWakeOnLan(mac: string, opts: { broadcast?: string; por
     })
   })
   return target
+}
+
+/** A configured relay is mandatory. Never retry a failed request on another network. */
+export async function sendWakeOnLan(mac: string, opts: { broadcast?: string; port?: number } = {}) {
+  const socketPath = process.env.JUMP_WOL_SOCKET
+  if (!socketPath) return sendDirectWakeOnLan(mac, opts)
+  const normalized = normalizeMac(mac)
+  if (!normalized) throw new Error('Invalid MAC address')
+  await new Promise<void>((resolve, reject) => {
+    const req = request({
+      socketPath,
+      method: 'POST',
+      path: '/wake',
+      agent: false,
+      headers: { 'X-WOL-MAC': normalized, 'Content-Length': '0' },
+      signal: AbortSignal.timeout(5000),
+    }, (res) => {
+      res.resume()
+      if (res.statusCode === 204) resolve()
+      else reject(new Error('WOL relay rejected request'))
+    })
+    req.on('error', reject)
+    req.end()
+  })
 }
