@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import dgram from 'node:dgram'
 import WebSocket from 'ws'
 
 // --- Environment must be set BEFORE importing server modules (config reads env at import time)
@@ -496,6 +497,80 @@ try {
     check('DELETE /api/resources/:id succeeds', del.statusCode === 200 && parse(del).ok === true)
     const gone = await admin.req('GET', `/api/resources/${tempId}`)
     check('deleted resource → 404', gone.statusCode === 404, `got ${gone.statusCode}`)
+
+    // ---- Wake-on-LAN: MAC setting + magic packet ---------------------------
+    const badMac = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-bad-mac', config: { mac: 'not-a-mac', shell: { protocol: 'ssh', host: '10.0.0.2', username: 'ops' } } },
+    })
+    check('invalid MAC rejected → 400', badMac.statusCode === 400, `got ${badMac.statusCode}`)
+    const multicastMac = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-multicast-mac', config: { mac: '01:00:5E:00:00:01', shell: { protocol: 'ssh', host: '10.0.0.2', username: 'ops' } } },
+    })
+    check('multicast MAC rejected → 400', multicastMac.statusCode === 400, `got ${multicastMac.statusCode}`)
+    const zeroMac = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-zero-mac', config: { mac: '00:00:00:00:00:00', shell: { protocol: 'ssh', host: '10.0.0.2', username: 'ops' } } },
+    })
+    check('all-zero MAC rejected → 400', zeroMac.statusCode === 400, `got ${zeroMac.statusCode}`)
+
+    const wolCreated = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-wol-server',
+        config: {
+          mac: 'aa-bb-cc-dd-ee-ff',
+          desktop: { protocol: 'rustdesk', rustdesk: { id: '123123123', mode: 'public' } },
+        },
+      },
+    })
+    const wolId = parse(wolCreated).resource?.id || ''
+    cleanupResourceIds.push(wolId)
+    check('MAC normalized to AA:BB:CC:DD:EE:FF and wolEnabled=true', wolCreated.statusCode === 200 && parse(wolCreated).resource?.config?.mac === 'AA:BB:CC:DD:EE:FF' && parse(wolCreated).resource?.wolEnabled === true, wolCreated.body.slice(0, 220))
+
+    const macPatched = await admin.req('PATCH', `/api/resources/${wolId}`, {
+      payload: { config: { mac: '12-34-56-78-9a-bc', desktop: { protocol: 'rustdesk', rustdesk: { id: '123123123', mode: 'public' } } } },
+    })
+    check('PATCH accepts and normalizes MAC', macPatched.statusCode === 200 && parse(macPatched).resource?.config?.mac === '12:34:56:78:9A:BC', macPatched.body.slice(0, 220))
+
+    const noMacRes = await admin.req('POST', `/api/resources/${testResourceId}/wol`)
+    check('WOL without MAC → 400 mac_missing', noMacRes.statusCode === 400 && parse(noMacRes).code === 'mac_missing', noMacRes.body.slice(0, 160))
+
+    const deniedWol = await member.req('POST', `/api/resources/${wolId}/wol`)
+    check('member without grant cannot WOL → 403', deniedWol.statusCode === 403, `got ${deniedWol.statusCode}`)
+
+    const grantWol = await admin.req('POST', '/api/access/grants', { payload: { resourceId: wolId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
+    check('grant desktop access to WOL resource', grantWol.statusCode === 200)
+    const memberWolView = await member.req('GET', `/api/resources/${wolId}`)
+    check('member view exposes wolEnabled but hides MAC', memberWolView.statusCode === 200 && parse(memberWolView).resource?.wolEnabled === true && parse(memberWolView).resource?.config === null && !memberWolView.body.includes('12:34:56:78:9A:BC'), memberWolView.body.slice(0, 200))
+
+    const udp = dgram.createSocket('udp4')
+    await new Promise<void>((resolve) => udp.bind(0, '127.0.0.1', () => resolve()))
+    const udpPort = udp.address().port
+    const packets: Buffer[] = []
+    udp.on('message', (msg) => packets.push(Buffer.from(msg)))
+    const prevBroadcast = process.env.JUMP_WOL_BROADCAST
+    const prevPort = process.env.JUMP_WOL_PORT
+    process.env.JUMP_WOL_BROADCAST = '127.0.0.1'
+    process.env.JUMP_WOL_PORT = String(udpPort)
+    try {
+      const adminWol = await admin.req('POST', `/api/resources/${wolId}/wol`)
+      const memberWol = await member.req('POST', `/api/resources/${wolId}/wol`)
+      check('admin POST /api/resources/:id/wol → 200', adminWol.statusCode === 200 && parse(adminWol).ok === true, adminWol.body.slice(0, 180))
+      check('granted member can trigger WOL → 200', memberWol.statusCode === 200 && parse(memberWol).ok === true, memberWol.body.slice(0, 180))
+      check('WOL response leaks no MAC', !adminWol.body.includes('12:34:56:78:9A:BC') && !adminWol.body.includes('123456789ABC'))
+      const macBytes = Buffer.from('123456789ABC', 'hex')
+      const expected = Buffer.concat([Buffer.alloc(6, 0xff), ...Array.from({ length: 16 }, () => macBytes)])
+      await waitFor(() => packets.length >= 2, 4000)
+      check('UDP listener received 102-byte magic packets', packets.length >= 2 && packets.every((p) => p.length === 102 && p.equals(expected)), `packets=${packets.length} len=${packets[0]?.length}`)
+      const wolAudit = await admin.req('GET', '/api/audit?search=WOL')
+      const audited = (parse(wolAudit).items || []).filter((a: any) => a.action === 'resource.wol')
+      check('WOL actions audited without MAC', audited.length >= 2 && audited.every((a: any) => !a.detail.includes('12:34:56:78:9A:BC') && !a.detail.includes('123456789ABC')), JSON.stringify(audited[0] || {}).slice(0, 160))
+    } finally {
+      if (prevBroadcast === undefined) delete process.env.JUMP_WOL_BROADCAST
+      else process.env.JUMP_WOL_BROADCAST = prevBroadcast
+      if (prevPort === undefined) delete process.env.JUMP_WOL_PORT
+      else process.env.JUMP_WOL_PORT = prevPort
+      try { udp.close() } catch { /* ignore */ }
+    }
   }
 
   // =========================================================================

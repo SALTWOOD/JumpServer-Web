@@ -33,6 +33,7 @@ interface FormState {
   tags: string
   os: string
   address: string
+  mac: string
   desktop: {
     enabled: boolean
     id: string
@@ -85,6 +86,7 @@ function emptyState(): FormState {
     tags: '',
     os: '',
     address: '',
+    mac: '',
     desktop: { enabled: true, id: '', mode: 'public', server: '', relay: '', publicKey: '', directHost: '', directPort: '21118', password: '' },
     shell: {
       enabled: false,
@@ -152,6 +154,7 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   const cfg = (r.config || {}) as ServerConfig
   s.os = cfg.os || ''
   s.address = cfg.address || ''
+  s.mac = cfg.mac || ''
   if (cfg.desktop?.protocol === 'rustdesk') {
     const rd: any = cfg.desktop.rustdesk || {}
     s.desktop.enabled = true
@@ -237,6 +240,7 @@ function buildConfig(): ServerConfig {
   const cfg: ServerConfig = {}
   if (state.os.trim()) cfg.os = state.os.trim()
   if (state.address.trim()) cfg.address = state.address.trim()
+  if (state.mac.trim()) cfg.mac = state.mac.trim()
 
   if (state.desktop.enabled) {
     const d = state.desktop
@@ -336,6 +340,9 @@ function buildSecrets(): SecretsPayload {
 function validate(): string | null {
   if (!state.name.trim()) return '请填写资源名称'
   if (state.name.trim().length > 60) return '资源名称不能超过 60 个字符'
+  if (state.mac.trim() && !/^[0-9a-fA-F]{12}$/.test(state.mac.trim().replace(/[-:.\s]/g, ''))) {
+    return 'MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）'
+  }
   if (!state.desktop.enabled && !state.shell.enabled && !state.files.enabled) {
     return '请至少启用一种会话方式（图形会话 / 命令行 / 文件管理）'
   }
@@ -500,6 +507,11 @@ function close() {
             <label class="field-label" for="rf-addr">主机地址 / 备注地址</label>
             <input id="rf-addr" v-model="state.address" class="input mono" placeholder="10.24.8.11（仅记录用，成员不可见）" autocomplete="off" />
           </div>
+        </div>
+        <div>
+          <label class="field-label" for="rf-mac">MAC 地址（用于远程 WOL 唤醒）</label>
+          <input id="rf-mac" v-model="state.mac" class="input mono" placeholder="AA:BB:CC:DD:EE:FF" maxlength="23" autocomplete="off" spellcheck="false" />
+          <div class="field-hint">配置后可在资源详情页发送 WOL 魔术包唤醒主机。</div>
         </div>
       </section>
 

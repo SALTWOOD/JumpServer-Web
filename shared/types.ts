@@ -82,6 +82,8 @@ export interface FilesConfig {
 export interface ServerConfig {
   os?: string
   address?: string
+  /** 主机网卡 MAC 地址，用于远程 WOL 唤醒。 */
+  mac?: string
   desktop?: DesktopConfig
   shell?: ShellConfig
   files?: FilesConfig
@@ -132,6 +134,8 @@ export interface ResourceDTO {
   status: ResourceStatus
   isDemo: boolean
   config: ResourceConfig | null
+  /** 是否已配置 MAC 地址、可进行 WOL 唤醒。 */
+  wolEnabled: boolean
   sessions: SessionDescriptor[]
   secretSlots: SecretSlotDTO[]
   createdAt: string

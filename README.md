@@ -16,7 +16,7 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | --- | --- |
 | 登录 / 初始化 / 邀请 | `/setup` 首次初始化管理员 → `/login` 可发现凭据 Passkey 登录 → 管理员创建邀请链接 `/invite/:token`，受邀人设置姓名并绑定 Passkey |
 | 工作台 | 资源在线状态、7 天会话趋势（图形 / 终端 / 文件）、活跃会话（可结束）、类型分布、最近审计 |
-| 资源 | 仅 **服务器** 一种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；管理员可新建、编辑、健康检查、删除，成员只看到已授权通道 |
+| 资源 | 仅 **服务器** 一种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；管理员可新建、编辑、健康检查、删除；配置 MAC 地址后支持 **WOL 远程唤醒**；成员只看到已授权通道 |
 | 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
 | 会话记录 | 全部活跃/历史会话、时长、通道、协议、客户端 IP；管理员可强制结束任意会话 |
 | 访问控制 | 资源 ×（成员 / 分组）× 通道的授权矩阵，直接授权 ∪ 分组授权，支持逐通道细化 |
@@ -79,6 +79,13 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 - **文件传输**：`read_dir`、`send`（下载：`digest → send_confirm → block* → done`）、`receive`（上传：对端 `digest` 握手 → 64KB 分块 → `done`）、`create`（mkdir）、`rename`（同目录）、`remove_file`、`remove_dir`；`block/file_response.data.compressed` 支持 zstd。浏览器路径为以 `/` 为根的虚拟路径，Windows 主机盘符映射为 `/C:` 等节点；单次上传上限 50MB、下载上限 256MB。
 - **信息隐藏**：RustDesk ID、hbbs/hbbr 地址与端口、Public Key、访问密码只存在于后端配置、保险库与后端到主机的连接中；成员 DTO、会话描述、WebSocket 文本消息、错误消息与审计日志中均不出现（错误统一映射为中文提示，如「RustDesk 访问密码错误…」）。排查问题时可在服务端设置 `JUMP_RUSTDESK_DEBUG=1` 打印桥接日志（仅服务端控制台，不进入浏览器）。
 
+### WOL 远程唤醒
+
+- 在资源的「编辑配置」中填写 **MAC 地址**（支持 `AA:BB:CC:DD:EE:FF`、`AA-BB-...`、`AABB.CCDD.EEFF` 或 12 位十六进制），保存时统一规范化为大写冒号格式；组播、全零地址会被拒绝。
+- 拥有该资源任意会话通道授权（或管理员）的用户可在资源详情页点击「网络唤醒」，后端通过 UDP 广播发送 102 字节 WOL 魔术包（6 × `0xFF` + 16 × MAC）；无权限或未配置 MAC 分别返回 `403` / `400 mac_missing`。
+- 成员 DTO 只返回 `wolEnabled`，不暴露 MAC 地址；唤醒操作写入审计（`resource.wol`，不记录 MAC）。
+- 发送目标由 `JUMP_WOL_BROADCAST`（默认 `255.255.255.255`）与 `JUMP_WOL_PORT`（默认 `9`）控制；Jump 后端必须与目标主机处于同一广播域，或把广播地址设为该网段定向广播地址（如 `192.168.0.255`）。目标主机需在 BIOS / 网卡设置中开启 Wake-on-LAN。
+
 ### 演示沙箱
 
 演示资源（`is_demo=1` 且演示模式开启）不连接真实主机：
@@ -138,6 +145,8 @@ pnpm start:demo
 | `JUMP_PUBLIC_ORIGIN` | — | 站点对外 Origin（如 `https://jump.example.com`），用于反向代理后的 CSRF 同源判断与邀请链接 |
 | `JUMP_RUSTDESK_DEBUG` | — | 设为 `1` 时在服务端控制台输出 RustDesk 桥接诊断日志（不发送给浏览器） |
 | `JUMP_COOKIE_SECURE` | — | 设为 `1` 强制会话 Cookie 带 `Secure`（HTTPS 反代已自动识别时可省略） |
+| `JUMP_WOL_BROADCAST` | `255.255.255.255` | WOL 魔术包发送的广播地址（可设为目标网段定向广播，如 `192.168.0.255`） |
+| `JUMP_WOL_PORT` | `9` | WOL 魔术包目标 UDP 端口 |
 | `JUMP_TRUST_PROXY` | `1` | 设为 `0` 时不信任 `X-Forwarded-*`（仅当 Jump 直接暴露、前方无反向代理时关闭） |
 
 服务不会自动读取 `.env` 文件：请通过 shell、systemd、Docker 或 PM2 注入环境变量（或 `set -a; source .env; set +a` 后再启动）。变量清单见 `.env.example`。
@@ -216,7 +225,7 @@ tests/
 | `pnpm start` | 生产模式（`NODE_ENV=production`，演示模式关闭，端口 3000） |
 | `pnpm start:demo` | 生产构建 + 演示模式（预览用） |
 | `pnpm typecheck` | `vue-tsc --noEmit`，覆盖前端、后端与测试 |
-| `pnpm test` | 运行 236 项端到端检查（隔离临时目录，不污染 `data/`） |
+| `pnpm test` | 运行 250 项端到端检查（隔离临时目录，不污染 `data/`） |
 
 ### 测试覆盖
 
@@ -224,6 +233,7 @@ tests/
 
 - 健康检查与元信息、Passkey-only 登录面、CSRF、演示登录、登出与会话失效；
 - 资源 CRUD 与校验（仅服务器类型；仅允许 RustDesk / SSH / SFTP；通道可任意组合；`self` 必须有 hbbs；Public Key 必须为 32 字节；旧协议 RDP/Telnet/WebDAV/website 被拒绝）、凭据轮换与零明文泄漏；
+- **WOL 远程唤醒**：MAC 校验与规范化、组播/全零拒绝、无 MAC 与无权限拦截、成员视图隐藏 MAC、真实 UDP 魔术包内容校验、审计记录不含 MAC；
 - 成员范围与逐通道授权、WebSocket 未授权拦截、成员视角配置脱敏（列表/详情/会话描述/WS 文本/错误/审计均不含 ID、地址、公钥、密码）；
 - 演示 SFTP 沙箱上传/下载/重命名/删除、演示桌面启动、演示终端；
 - **RustDesk 协议桥接**：hbbs 密钥交换与打洞/中继请求、hbbr 配对、sodium 端到端握手、登录密码哈希、TestDelay 回显、图形会话二进制 VP9 帧与鼠标/键盘/滚轮/刷新事件转发、错误密码与公钥不匹配的脱敏错误、RustDesk 终端（zstd 压缩输出、resize）、RustDesk 文件传输（列目录、下载、上传含多分块、同目录重命名、跨目录拒绝、删除文件/目录）；

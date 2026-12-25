@@ -55,6 +55,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'resource.updated': '更新资源',
   'resource.deleted': '删除资源',
   'resource.tested': '资源健康检查',
+  'resource.wol': '远程唤醒资源',
   'access.grant.created': '授予资源权限',
   'access.grant.updated': '调整资源权限',
   'access.grant.revoked': '收回资源权限',

@@ -2,7 +2,7 @@ import net from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { all, get, nowIso, run, tx } from '../lib/db.js'
 import { requireAdmin, requireUser } from '../lib/auth.js'
-import { badRequest, forbidden, replyError } from '../lib/http.js'
+import { ApiError, badRequest, forbidden, replyError } from '../lib/http.js'
 import { audit, safeError } from '../lib/audit.js'
 import { encryptSecret, randomId } from '../lib/crypto.js'
 import {
@@ -15,6 +15,7 @@ import {
 } from '../lib/resources.js'
 import { DEMO_MODE } from '../config.js'
 import { DIRECT_ACCESS_PORT, normalizeServerConfig, parseAddress, resolveRustDeskEndpoint } from '../services/rustdesk/config.js'
+import { normalizeMac, sendWakeOnLan } from '../services/wol.js'
 import type {
   AuditDTO,
   FilesConfig,
@@ -102,6 +103,12 @@ function normalizeServer(input: any): ServerConfig {
   const address = str(raw.address)
   if (os) cfg.os = os
   if (address) cfg.address = address
+  const macInput = str(raw.mac ?? raw.macAddress)
+  if (macInput) {
+    const mac = normalizeMac(macInput)
+    if (!mac) throw badRequest('MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）')
+    cfg.mac = mac
+  }
 
   if (raw.desktop !== undefined && raw.desktop !== null && raw.desktop !== false) {
     const dRaw = raw.desktop || {}
@@ -465,6 +472,36 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       run('UPDATE resources SET status = ?, last_checked_at = ?, last_error = ?, updated_at = ? WHERE id = ?', status, now, result.ok ? null : result.message, now, id)
       audit(req, { action: 'resource.tested', category: 'resource', targetType: 'resource', targetId: id, targetName: row.name, detail: `${result.ok ? '连通性检测通过' : '连通性检测失败'} · ${result.latencyMs}ms · ${result.message}`, status: result.ok ? 'success' : 'failed' })
       return reply.send({ status, latencyMs: result.latencyMs, message: result.message, checkedAt: now })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/resources/:id/wol', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      if (getEffectiveAccess(user, row).channels.length === 0) throw forbidden('没有访问该资源的权限', 'channel_forbidden')
+      const cfg = parseResourceConfig(row) as ServerConfig
+      if (!cfg.mac) throw badRequest('该资源尚未配置 MAC 地址', 'mac_missing')
+      try {
+        await sendWakeOnLan(cfg.mac)
+      } catch (err) {
+        console.error(`[jump] WOL send failed for ${row.id}:`, err)
+        audit(req, {
+          action: 'resource.wol',
+          category: 'resource',
+          targetType: 'resource',
+          targetId: row.id,
+          targetName: row.name,
+          detail: '发送 WOL 唤醒魔术包失败',
+          status: 'failed',
+        })
+        throw new ApiError(502, 'WOL 唤醒包发送失败，请检查后端广播网络配置', 'wol_send_failed')
+      }
+      audit(req, { action: 'resource.wol', category: 'resource', targetType: 'resource', targetId: row.id, targetName: row.name, detail: '发送 WOL 唤醒魔术包' })
+      return reply.send({ ok: true })
     } catch (err) {
       return replyError(reply, err)
     }

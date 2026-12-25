@@ -181,6 +181,7 @@ export function getEffectiveAccess(user: SessionUser, resource: Pick<ResourceRow
 export function toResourceDTO(row: ResourceRow, user: SessionUser): ResourceDTO {
   const isAdmin = user.role === 'admin'
   const access = getEffectiveAccess(user, row)
+  const cfg = parseResourceConfig(row)
   return {
     id: row.id,
     type: 'server',
@@ -189,7 +190,8 @@ export function toResourceDTO(row: ResourceRow, user: SessionUser): ResourceDTO 
     tags: parseJson<string[]>(row.tags, []),
     status: row.status,
     isDemo: !!row.is_demo,
-    config: isAdmin ? parseResourceConfig(row) : null,
+    config: isAdmin ? cfg : null,
+    wolEnabled: !!cfg.mac,
     sessions: describeSessions(row, !isAdmin),
     secretSlots: isAdmin ? listSecretSlots(row.id) : [],
     createdAt: row.created_at,

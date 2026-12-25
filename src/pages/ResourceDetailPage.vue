@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft, ArrowUpRight, Monitor, Terminal, FolderOpen, Lock, ShieldCheck,
-  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot,
+  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot, Power,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -39,6 +39,7 @@ const testing = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
 const launching = ref<Channel | null>(null)
+const waking = ref(false)
 const desktopOpen = ref(false)
 const desktopLaunch = ref<DesktopLaunchResult | null>(null)
 
@@ -125,6 +126,19 @@ async function runTest() {
   }
 }
 
+async function wake() {
+  if (!resource.value || waking.value) return
+  waking.value = true
+  try {
+    await api.post(`/api/resources/${encodeURIComponent(resource.value.id)}/wol`)
+    toast.success('已发送 WOL 唤醒包')
+  } catch (err) {
+    toastError(err, 'WOL 唤醒失败')
+  } finally {
+    waking.value = false
+  }
+}
+
 function onSaved(saved: ResourceDTO) {
   resource.value = saved
   load()
@@ -159,6 +173,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
   const c = r.config as ServerConfig
   if (c.address) rows.push({ label: '主机地址', value: c.address, mono: true })
   if (c.os) rows.push({ label: '操作系统', value: c.os })
+  if (c.mac) rows.push({ label: 'MAC 地址', value: c.mac, mono: true })
   if (c.desktop?.protocol === 'rustdesk') {
     const x = c.desktop.rustdesk
     if (x.mode === 'direct') {
@@ -245,13 +260,19 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
               </div>
             </div>
           </div>
-          <div v-if="isAdmin" class="flex flex-wrap items-center gap-2">
-            <button class="btn btn-sm" :disabled="testing" @click="runTest">
-              <Loader2 v-if="testing" :size="13" class="animate-spin" />
-              <Activity v-else :size="14" /> {{ testing ? '检测中…' : '健康检查' }}
+          <div class="flex flex-wrap items-center gap-2">
+            <button v-if="resource.wolEnabled && allowedCount" class="btn btn-sm" :disabled="waking" @click="wake">
+              <Loader2 v-if="waking" :size="13" class="animate-spin" />
+              <Power v-else :size="14" /> {{ waking ? '发送中…' : '网络唤醒' }}
             </button>
-            <button class="btn btn-sm" @click="formOpen = true"><Pencil :size="13" /> 编辑配置</button>
-            <button class="btn btn-sm btn-danger" @click="deleteOpen = true"><Trash2 :size="13" /> 删除</button>
+            <template v-if="isAdmin">
+              <button class="btn btn-sm" :disabled="testing" @click="runTest">
+                <Loader2 v-if="testing" :size="13" class="animate-spin" />
+                <Activity v-else :size="14" /> {{ testing ? '检测中…' : '健康检查' }}
+              </button>
+              <button class="btn btn-sm" @click="formOpen = true"><Pencil :size="13" /> 编辑配置</button>
+              <button class="btn btn-sm btn-danger" @click="deleteOpen = true"><Trash2 :size="13" /> 删除</button>
+            </template>
           </div>
         </div>
         <div class="relative mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t pt-3.5 text-[11.5px] text-3" style="border-color: var(--border)">

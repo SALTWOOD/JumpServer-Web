@@ -2,6 +2,7 @@ import net from 'node:net'
 import type { RustDeskEndpoint, RustDeskMode, RustDeskOverride, ServerConfig } from '../../../shared/types.js'
 import { RUSTDESK_DIRECT_PORT } from '../../../shared/types.js'
 import { getVaultSecret } from '../vault.js'
+import { normalizeMac } from '../wol.js'
 
 export const OFFICIAL_RENDEZVOUS_HOST = 'rs-ny.rustdesk.com'
 export const OFFICIAL_RENDEZVOUS_PORT = 21116
@@ -84,6 +85,8 @@ export function normalizeServerConfig(raw: any): ServerConfig {
   if (!raw || typeof raw !== 'object') return cfg
   if (typeof raw.os === 'string' && raw.os) cfg.os = raw.os
   if (typeof raw.address === 'string' && raw.address) cfg.address = raw.address
+  const mac = normalizeMac(raw.mac ?? raw.macAddress)
+  if (mac) cfg.mac = mac
   if (raw.desktop && typeof raw.desktop === 'object' && raw.desktop.protocol === 'rustdesk') {
     const rd = raw.desktop.rustdesk || {}
     const directHost = nonEmpty(rd.directHost)
