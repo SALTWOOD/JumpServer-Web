@@ -7,17 +7,7 @@
     <meta name="description" content="Jump — 以 Passkey 为入口的安全跳板与资源访问控制平面" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Jump · 安全跳板控制台</title>
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem('jump-theme') || 'dark'
-          document.documentElement.classList.toggle('dark', t !== 'light')
-          document.documentElement.classList.toggle('light', t === 'light')
-        } catch (e) {
-          document.documentElement.classList.add('dark')
-        }
-      })()
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="app"></div>
