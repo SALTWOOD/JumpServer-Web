@@ -10,6 +10,7 @@ import {
   type ServerConfig,
   type SessionDescriptor,
   type StorageConfig,
+  type WebsiteConfig,
   type SessionUser,
 } from '../../shared/types.js'
 import { all, get, parseJson } from './db.js'
@@ -80,6 +81,21 @@ export function describeSessions(row: ResourceRow, redact = false): SessionDescr
         title: 'SQL 控制台',
         summary: redact ? 'MySQL 数据库' : `${db.username}@${db.host}:${db.port || 3306}${db.database ? `/${db.database}` : ''}`,
         detail: redact ? '经后端代理' : `可视化编辑与 SQL 命令行${db.ssl ? ' · SSL' : ''}`,
+      },
+    ]
+  }
+
+  if (row.type === 'website') {
+    const w = cfg as unknown as WebsiteConfig
+    const isDemo = w.url?.startsWith('demo://')
+    return [
+      {
+        channel: 'web',
+        protocol: 'http-proxy',
+        protocolLabel: '网站代理',
+        title: '网站会话',
+        summary: redact ? '内网站点代理' : isDemo ? `演示站点 · ${w.demoSlug || w.url.replace('demo://', '')}` : w.url || '未配置地址',
+        detail: redact ? '经后端代理' : `${w.allowedHosts?.length || 0} 个可用域 · Cookie / LocalStorage 托管在后端`,
       },
     ]
   }

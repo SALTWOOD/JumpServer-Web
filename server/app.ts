@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import cookie from '@fastify/cookie'
 import multipart from '@fastify/multipart'
 import websocket from '@fastify/websocket'
@@ -16,6 +16,7 @@ import { workspaceRoutes } from './routes/workspace.js'
 import { connectorRoutes } from './routes/connectors.js'
 import { handleTerminalSocket } from './services/terminal.js'
 import { handleDesktopSocket } from './services/rustdesk/desktop.js'
+import { handleSiteRequest, siteProxyRoutes } from './services/site-proxy.js'
 
 export async function buildApp(): Promise<FastifyInstance> {
   // 演示模式写入示例数据；生产模式空库进入 /setup。
@@ -35,7 +36,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body))
 
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (req, reply, payload) => {
+    // 代理的内网站点需要能被 iframe 嵌入并按自身策略运行脚本，不套用 Jump 页面安全头。
+    if ((req.raw.url || '').startsWith('/gateway/')) return payload
     reply.header('X-Content-Type-Options', 'nosniff')
     reply.header('X-Frame-Options', 'DENY')
     reply.header('Referrer-Policy', 'no-referrer')
@@ -82,6 +85,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(resourcesRoutes)
   await app.register(workspaceRoutes)
   await app.register(connectorRoutes)
+  await app.register(siteProxyRoutes)
+
+  // 网站代理网关：/gateway/site/:resourceId[/...]
+  const gatewayHandler = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { resourceId } = req.params as { resourceId: string }
+    return handleSiteRequest(req, reply, resourceId)
+  }
+  app.all('/gateway/site/:resourceId', gatewayHandler)
+  app.all('/gateway/site/:resourceId/*', gatewayHandler)
 
   const guardWsOrigin = (socket: any, req: FastifyRequest): boolean => {
     if (isSameOrigin(req)) return true
@@ -122,7 +134,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.setNotFoundHandler((req, reply) => {
     const url = req.raw.url || ''
-    if (req.method !== 'GET' || url.startsWith('/api') || url.startsWith('/ws')) {
+    if (req.method !== 'GET' || url.startsWith('/api') || url.startsWith('/ws') || url.startsWith('/gateway')) {
       return reply.code(404).send({ error: '接口或页面不存在', code: 'not_found' })
     }
     if (hasDist && IS_PROD) {

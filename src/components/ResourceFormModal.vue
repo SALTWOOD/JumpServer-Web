@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import {
-  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server, HardDrive, Database,
+  Monitor, Terminal, FolderOpen, LockKeyhole, AlertCircle, Loader2, Server, HardDrive, Database, Globe2,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
@@ -9,7 +9,7 @@ import SecretField from '@/components/SecretField.vue'
 import { api } from '@/lib/api'
 import { toastError, useToast } from '@/lib/toast'
 import type {
-  DatabaseConfig, ResourceConfig, ResourceDTO, ResourceType, SecretsPayload, ServerConfig, StorageConfig, RustDeskMode, RustDeskOverride,
+  DatabaseConfig, ResourceConfig, ResourceDTO, ResourceType, SecretsPayload, ServerConfig, StorageConfig, WebsiteConfig, RustDeskMode, RustDeskOverride,
 } from '@shared/types'
 
 const props = defineProps<{ open: boolean; resource?: ResourceDTO | null }>()
@@ -54,6 +54,12 @@ interface FormState {
     username: string
     database: string
     ssl: boolean
+    password: string
+  }
+  website: {
+    url: string
+    allowedHosts: string
+    username: string
     password: string
   }
   desktop: {
@@ -113,6 +119,7 @@ function emptyState(): FormState {
     storage: { protocol: 's3', endpoint: '', region: 'us-east-1', bucket: '', basePath: '', username: '' },
     store: { accessKeyId: '', secretAccessKey: '', davPassword: '' },
     database: { host: '', port: '3306', username: '', database: '', ssl: false, password: '' },
+    website: { url: '', allowedHosts: '', username: '', password: '' },
     desktop: { enabled: true, id: '', mode: 'public', server: '', relay: '', publicKey: '', directHost: '', directPort: '21118', password: '' },
     shell: {
       enabled: false,
@@ -155,7 +162,7 @@ const configuredSlots = computed<Record<string, { slot: string; kind?: string }>
   for (const s of props.resource?.secretSlots || []) out[s.slot] = s
   return out
 })
-const configured = (slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database') => !!configuredSlots.value[slot]
+const configured = (slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database' | 'website') => !!configuredSlots.value[slot]
 
 function overrideFrom(ov?: RustDeskOverride): OverrideForm {
   const o = emptyOverride()
@@ -178,6 +185,12 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   s.name = r.name
   s.description = r.description
   s.tags = (r.tags || []).join(', ')
+  if (r.type === 'website') {
+    const w = (r.config || {}) as WebsiteConfig
+    s.website.url = w.url || ''
+    s.website.allowedHosts = (w.allowedHosts || []).join('\n')
+    return s
+  }
   if (r.type === 'database') {
     const db = (r.config || {}) as DatabaseConfig
     s.database.host = db.host || ''
@@ -251,12 +264,12 @@ watch(
   { immediate: true },
 )
 
-function secretPlaceholder(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database', fallback: string): string {
+function secretPlaceholder(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database' | 'website', fallback: string): string {
   if (isEdit.value && configured(slot)) return '已由保险库托管，留空则保持不变'
   return fallback
 }
 
-function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database'): string {
+function slotConfiguredLabel(slot: 'desktop' | 'shell' | 'files' | 'storage' | 'database' | 'website'): string {
   const s = configuredSlots.value[slot]
   if (!s) return ''
   return s.kind === 'key' ? '已托管私钥' : '已托管密码'
@@ -283,6 +296,17 @@ function buildOverride(ov: OverrideForm): RustDeskOverride | undefined {
 }
 
 function buildConfig(): ResourceConfig {
+  if (state.type === 'website') {
+    const w = state.website
+    const out: WebsiteConfig = {
+      url: w.url.trim(),
+      allowedHosts: w.allowedHosts
+        .split(/[\s,，;；]+/)
+        .map((x) => x.trim())
+        .filter(Boolean),
+    }
+    return out
+  }
   if (state.type === 'database') {
     const d = state.database
     const out: DatabaseConfig = {
@@ -377,6 +401,11 @@ function buildConfig(): ResourceConfig {
 
 function buildSecrets(): SecretsPayload {
   const out: SecretsPayload = {}
+  if (state.type === 'website') {
+    const w = state.website
+    if (w.username.trim() && w.password.trim()) out.website = { slot: 'website', kind: 'basic', username: w.username.trim(), password: w.password.trim() }
+    return out
+  }
   if (state.type === 'database') {
     if (state.database.password.trim()) out.database = { slot: 'database', value: state.database.password.trim() }
     return out
@@ -428,6 +457,21 @@ function validate(): string | null {
   if (state.name.trim().length > 60) return '资源名称不能超过 60 个字符'
   if (state.mac.trim() && !/^[0-9a-fA-F]{12}$/.test(state.mac.trim().replace(/[-:.\s]/g, ''))) {
     return 'MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）'
+  }
+  if (state.type === 'website') {
+    const w = state.website
+    const url = w.url.trim()
+    if (!url) return '请填写网站入口地址'
+    if (url.startsWith('demo://')) {
+      if (!/^[a-z0-9-]{1,40}$/i.test(url.slice('demo://'.length))) return '演示站点地址格式无效'
+    } else if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+      return '网站入口地址需要以 http:// 或 https:// 开头'
+    }
+    const hosts = w.allowedHosts.split(/[\s,，;；]+/).map((x) => x.trim()).filter(Boolean)
+    if (!hosts.length) return '请至少填写一个可用域（默认白名单，未列出的域名一律拒绝）'
+    if (w.password.trim() && !w.username.trim()) return '填写 Basic 密码时请同时填写用户名'
+    if (w.username.trim() && !w.password.trim() && !(isEdit.value && configured('website'))) return '请填写网站 Basic 密码'
+    return null
   }
   if (state.type === 'database') {
     const d = state.database
@@ -576,8 +620,8 @@ function close() {
   <UiModal
     :open="open"
     size="xl"
-    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'database' ? '新建数据库' : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
-    :description="isEdit ? '凭据留空保持不变' : state.type === 'database' ? 'MySQL 数据库' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
+    :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'website' ? '新建网站' : state.type === 'database' ? '新建数据库' : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
+    :description="isEdit ? '凭据留空保持不变' : state.type === 'website' ? '内网站点代理 · 默认白名单' : state.type === 'database' ? 'MySQL 数据库' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
     :close-on-backdrop="!saving"
     @update:open="(v) => { if (!v) close() }"
   >
@@ -599,6 +643,7 @@ function close() {
           <button type="button" :class="state.type === 'server' ? 'on' : ''" @click="state.type = 'server'"><Server :size="12" class="mr-1 inline" /> 服务器</button>
           <button type="button" :class="state.type === 'storage' ? 'on' : ''" @click="state.type = 'storage'"><HardDrive :size="12" class="mr-1 inline" /> 存储池</button>
           <button type="button" :class="state.type === 'database' ? 'on' : ''" @click="state.type = 'database'"><Database :size="12" class="mr-1 inline" /> 数据库</button>
+          <button type="button" :class="state.type === 'website' ? 'on' : ''" @click="state.type = 'website'"><Globe2 :size="12" class="mr-1 inline" /> 网站</button>
         </div>
       </div>
 
@@ -701,6 +746,44 @@ function close() {
               </div>
             </div>
           </template>
+        </div>
+      </section>
+
+      <!-- ============================== website ============================== -->
+      <section v-if="state.type === 'website'" class="overflow-hidden rounded-2xl border" style="border-color: var(--border); background: var(--surface-2)">
+        <header class="flex items-center gap-3 border-b px-4 py-3" style="border-color: var(--border)">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl" style="background: var(--cyan-soft); color: var(--cyan)"><Globe2 :size="15" /></span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2 text-[13px] font-bold">
+              <span>网站代理</span>
+              <span class="badge badge-cyan">默认白名单</span>
+            </div>
+          </div>
+        </header>
+        <div class="space-y-3.5 p-4">
+          <div>
+            <label class="field-label" for="web-url">入口地址</label>
+            <input id="web-url" v-model="state.website.url" class="input mono" placeholder="http://wiki.internal:8080 或 https://oa.corp.example" autocomplete="off" spellcheck="false" />
+            <div class="field-hint">演示站点可填写 demo://ops-portal 或 demo://atlas-tickets。</div>
+          </div>
+          <div>
+            <label class="field-label" for="web-hosts">可用域白名单</label>
+            <textarea id="web-hosts" v-model="state.website.allowedHosts" class="textarea mono !text-[12px]" rows="3" placeholder="*.corp.internal&#10;10.24.0.10" spellcheck="false" />
+            <div class="field-hint">每行一个主机名，支持 *.suffix 通配；入口域名必须在列表内，未列出的域名一律拒绝（含重定向与子资源）。</div>
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="web-user">Basic 用户名（可选）</label>
+              <input id="web-user" v-model="state.website.username" class="input mono" placeholder="内网 HTTP 认证用户名" autocomplete="off" />
+            </div>
+            <div>
+              <label class="field-label" for="web-pass">Basic 密码（可选）</label>
+              <SecretField v-model="state.website.password" :placeholder="isEdit && configured('website') ? '已由保险库托管，留空则保持不变' : '内网 HTTP 认证密码'" />
+            </div>
+          </div>
+          <div v-if="configured('website')" class="field-hint flex items-center gap-1 font-semibold" style="color: var(--green)">
+            <LockKeyhole :size="11" /> {{ slotConfiguredLabel('website') }}
+          </div>
         </div>
       </section>
 

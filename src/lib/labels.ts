@@ -6,6 +6,7 @@ export const TYPE_META: Record<ResourceType, { label: string; tone: Tone; color:
   server: { label: '服务器', tone: 'lime', color: 'var(--accent)' },
   storage: { label: '存储池', tone: 'amber', color: 'var(--amber)' },
   database: { label: '数据库', tone: 'blue', color: 'var(--blue)' },
+  website: { label: '网站', tone: 'cyan', color: 'var(--cyan)' },
 }
 
 export const CHANNEL_META: Record<Channel, { label: string; short: string; tone: Tone }> = {
@@ -13,6 +14,7 @@ export const CHANNEL_META: Record<Channel, { label: string; short: string; tone:
   shell: { label: '命令行', short: '终端', tone: 'lime' },
   files: { label: '文件管理', short: '文件', tone: 'cyan' },
   sql: { label: 'SQL 控制台', short: 'SQL', tone: 'blue' },
+  web: { label: '网站会话', short: '网站', tone: 'cyan' },
 }
 
 export const STATUS_META: Record<ResourceStatus, { label: string; tone: Tone }> = {
@@ -78,12 +80,14 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'db.row.insert': '新增数据行',
   'db.row.update': '更新数据行',
   'db.row.delete': '删除数据行',
+  'session.web.open': '打开网站会话',
+  'session.web.reset': '清空网站会话数据',
   'system.settings.updated': '更新系统设置',
 }
 
 export function actionLabel(action: string): string {
   if (AUDIT_ACTION_LABEL[action]) return AUDIT_ACTION_LABEL[action]
-  const m = action.match(/^session\.(desktop|shell|files)\.(start|end)$/)
+  const m = action.match(/^session\.(desktop|shell|files|sql|web)\.(start|end)$/)
   if (m) return `${m[2] === 'start' ? '发起' : '结束'}${CHANNEL_META[m[1] as Channel].label}`
   return action
 }
@@ -102,6 +106,8 @@ export function protocolTone(protocol: string): Tone {
       return 'cyan'
     case 'mysql':
       return 'blue'
+    case 'http-proxy':
+      return 'cyan'
     default:
       return 'neutral'
   }

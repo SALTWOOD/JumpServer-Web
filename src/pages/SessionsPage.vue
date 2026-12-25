@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Radio, RefreshCw, Search, Square, ArrowUpRight, Monitor, Terminal, FolderOpen, Database,
+  Radio, RefreshCw, Search, Square, ArrowUpRight, Monitor, Terminal, FolderOpen, Database, Globe2,
   Loader2, Clock, CircleStop, Users, Activity, ListFilter,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
@@ -30,7 +30,7 @@ const nowMs = ref(Date.now())
 let tickTimer: number | undefined
 let pollTimer: number | undefined
 
-const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
+const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database, web: Globe2 }
 
 async function load(silent = false) {
   if (!silent) loading.value = true

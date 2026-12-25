@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft, ArrowUpRight, Monitor, Terminal, FolderOpen, Lock, ShieldCheck,
-  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot, Power, HardDrive, Database,
+  KeyRound, Loader2, Pencil, Trash2, Activity, AlertTriangle, RefreshCw, Clock, Server, CircleDot, Power, HardDrive, Database, Globe2,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -32,7 +32,7 @@ const loading = ref(true)
 const error = ref('')
 const isAdmin = computed(() => authState.user?.role === 'admin')
 
-const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
+const channelIcons: Record<Channel, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database, web: Globe2 }
 
 const formOpen = ref(false)
 const testing = ref(false)
@@ -94,7 +94,7 @@ async function launch(s: SessionDescriptor) {
       }
       desktopOpen.value = true
     } else {
-      const mode = s.channel === 'shell' ? 'terminal' : s.channel === 'sql' ? 'sql' : 'files'
+      const mode = s.channel === 'shell' ? 'terminal' : s.channel === 'sql' ? 'sql' : s.channel === 'web' ? 'web' : 'files'
       await router.push(`/workspace/${id.value}/${mode}`)
     }
   } catch (err: any) {
@@ -171,6 +171,14 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
   if (!r || !r.config) return []
   const rows: { label: string; value: string; mono?: boolean }[] = []
   const c = r.config as ServerConfig
+  if (r.type === 'website') {
+    const w = r.config as any
+    rows.push({ label: '入口地址', value: w.url?.startsWith('demo://') ? `演示站点 · ${w.demoSlug || w.url.replace('demo://', '')}` : w.url || '未配置', mono: true })
+    rows.push({ label: '可用域白名单', value: (w.allowedHosts || []).join('、') || '未配置（拒绝全部）', mono: true })
+    rows.push({ label: 'Basic 认证', value: r.secretSlots.some((s) => s.slot === 'website') ? '已托管（不展示凭据）' : '未配置' })
+    rows.push({ label: '访问方式', value: '经 Jump 后端代理，Cookie 与 LocalStorage 托管在服务端，默认拒绝白名单外的域名' })
+    return rows
+  }
   if (r.type === 'database') {
     const db = r.config as any
     rows.push({ label: '数据库', value: 'MySQL', mono: true })
@@ -234,7 +242,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
   return rows
 })
 
-const slotLabels: Record<string, string> = { desktop: '图形会话密码', shell: '命令行凭据', files: '文件管理凭据', storage: '存储池凭据', database: '数据库密码' }
+const slotLabels: Record<string, string> = { desktop: '图形会话密码', shell: '命令行凭据', files: '文件管理凭据', storage: '存储池凭据', database: '数据库密码', website: '站点访问凭据' }
 const kindLabels: Record<string, string> = { password: '密码', key: 'SSH 私钥', s3: 'S3 密钥对', basic: '用户名 + 密码' }
 
 const allowedCount = computed(() => resource.value?.access.channels.length || 0)
@@ -350,7 +358,7 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
                   <button class="btn btn-primary btn-sm" :disabled="!!launching" @click="launch(s)">
                     <Loader2 v-if="launching === s.channel" :size="13" class="animate-spin" />
                     <ArrowUpRight v-else :size="14" />
-                    {{ launching === s.channel ? '正在建立…' : s.channel === 'desktop' ? '打开图形会话' : s.channel === 'shell' ? '打开终端' : s.channel === 'sql' ? '打开 SQL 控制台' : '打开文件管理' }}
+                    {{ launching === s.channel ? '正在建立…' : s.channel === 'desktop' ? '打开图形会话' : s.channel === 'shell' ? '打开终端' : s.channel === 'sql' ? '打开 SQL 控制台' : s.channel === 'web' ? '打开网站会话' : '打开文件管理' }}
                   </button>
                 </template>
                 <template v-else>

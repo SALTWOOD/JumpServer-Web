@@ -1,6 +1,6 @@
-export type ResourceType = 'server' | 'storage' | 'database'
+export type ResourceType = 'server' | 'storage' | 'database' | 'website'
 export type ResourceStatus = 'online' | 'offline' | 'maintenance' | 'unknown'
-export type Channel = 'desktop' | 'shell' | 'files' | 'sql'
+export type Channel = 'desktop' | 'shell' | 'files' | 'sql' | 'web'
 export type UserRole = 'admin' | 'member'
 export type UserStatus = 'active' | 'disabled'
 export type AuditCategory = 'auth' | 'resource' | 'access' | 'session' | 'vault' | 'system'
@@ -10,12 +10,14 @@ export const CHANNELS_BY_TYPE: Record<ResourceType, Channel[]> = {
   server: ['desktop', 'shell', 'files'],
   storage: ['files'],
   database: ['sql'],
+  website: ['web'],
 }
 
 export const RESOURCE_TYPE_LABEL: Record<ResourceType, string> = {
   server: '服务器',
   storage: '存储池',
   database: '数据库',
+  website: '网站',
 }
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
@@ -23,6 +25,7 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   shell: '命令行',
   files: '文件管理',
   sql: 'SQL 控制台',
+  web: '网站会话',
 }
 
 export const CHANNEL_DESCRIPTION: Record<Channel, string> = {
@@ -30,6 +33,7 @@ export const CHANNEL_DESCRIPTION: Record<Channel, string> = {
   shell: 'SSH 或 RustDesk 终端',
   files: 'SFTP 或 RustDesk 文件传输',
   sql: '可视化编辑数据表与 SQL 命令行',
+  web: '经 Jump 后端访问内网站点，Cookie 与 LocalStorage 留在服务端',
 }
 
 /** 官方公共服务器 / 自建 hbbs / 明文直连。 */
@@ -119,9 +123,19 @@ export interface DatabaseConfig {
   ssl?: boolean
 }
 
-export type ResourceConfig = ServerConfig | StorageConfig | DatabaseConfig
+/** 网站：经 Jump 后端代理访问，仅允许白名单内的目标域名。 */
+export interface WebsiteConfig {
+  /** 入口 URL（http/https）；演示种子使用 demo://<slug>。 */
+  url: string
+  /** 可用域白名单：精确主机名或 *.suffix 通配，默认拒绝未列出的主机。 */
+  allowedHosts: string[]
+  /** 内置演示站点标识。 */
+  demoSlug?: string
+}
 
-export type SecretSlot = 'desktop' | 'shell' | 'files' | 'storage' | 'database'
+export type ResourceConfig = ServerConfig | StorageConfig | DatabaseConfig | WebsiteConfig
+
+export type SecretSlot = 'desktop' | 'shell' | 'files' | 'storage' | 'database' | 'website'
 
 export interface SecretInput {
   slot: SecretSlot
@@ -404,6 +418,32 @@ export interface RowMutationResult {
   affectedRows: number
   insertId?: number | null
   message?: string
+}
+
+export interface SiteCookieInfo {
+  name: string
+  domain: string
+  path: string
+  expiresAt?: string | null
+  httpOnly: boolean
+  secure: boolean
+  size: number
+  updatedAt: string
+  valuePreview?: string
+}
+
+export interface SiteStorageInfo {
+  key: string
+  value: string
+  updatedAt: string
+}
+
+export interface SiteSessionDTO {
+  resourceId: string
+  url: string
+  allowedHosts: string[]
+  cookies: SiteCookieInfo[]
+  storage: SiteStorageInfo[]
 }
 
 export interface ApiErrorShape {

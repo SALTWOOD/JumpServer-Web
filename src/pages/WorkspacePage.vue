@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowLeft, Terminal, FolderOpen, Lock, Loader2, AlertTriangle, RefreshCw, Database,
+  ArrowLeft, Terminal, FolderOpen, Lock, Loader2, AlertTriangle, RefreshCw, Database, Globe2,
   ShieldCheck, LayoutGrid, ExternalLink, Info,
 } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
@@ -11,19 +11,20 @@ import EmptyState from '@/components/EmptyState.vue'
 import TerminalPane from '@/components/TerminalPane.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
 import SqlConsole from '@/components/SqlConsole.vue'
+import WebSessionView from '@/components/WebSessionView.vue'
 import { api } from '@/lib/api'
 import { toastError } from '@/lib/toast'
 import type { Channel, ResourceDTO } from '@shared/types'
 
-type Mode = 'terminal' | 'files' | 'sql'
+type Mode = 'terminal' | 'files' | 'sql' | 'web'
 
 const route = useRoute()
 const router = useRouter()
 
 const resourceId = computed(() => String(route.params.id))
 const rawMode = computed(() => String(route.params.mode))
-const validMode = computed(() => rawMode.value === 'terminal' || rawMode.value === 'files' || rawMode.value === 'sql')
-const mode = computed<Mode>(() => (rawMode.value === 'sql' ? 'sql' : rawMode.value === 'files' ? 'files' : 'terminal'))
+const validMode = computed(() => rawMode.value === 'terminal' || rawMode.value === 'files' || rawMode.value === 'sql' || rawMode.value === 'web')
+const mode = computed<Mode>(() => (rawMode.value === 'web' ? 'web' : rawMode.value === 'sql' ? 'sql' : rawMode.value === 'files' ? 'files' : 'terminal'))
 const resource = ref<ResourceDTO | null>(null)
 const loading = ref(true)
 const error = ref('')
@@ -32,6 +33,7 @@ const MODE_META: Record<Mode, { channel: Channel; label: string; icon: any }> = 
   terminal: { channel: 'shell', label: '网页终端', icon: Terminal },
   files: { channel: 'files', label: '文件管理', icon: FolderOpen },
   sql: { channel: 'sql', label: 'SQL 控制台', icon: Database },
+  web: { channel: 'web', label: '网站会话', icon: Globe2 },
 }
 
 async function load() {
@@ -56,6 +58,7 @@ const descriptor = computed(() => resource.value?.sessions.find((s) => s.channel
 const typeAllowed = computed(() => {
   const r = resource.value
   if (!r || !validMode.value) return false
+  if (mode.value === 'web') return r.type === 'website'
   if (mode.value === 'sql') return r.type === 'database'
   if (mode.value === 'terminal') return r.type === 'server'
   return r.type === 'server' || r.type === 'storage'
@@ -69,6 +72,7 @@ const switchItems = computed(() => {
     if (s.channel === 'shell') out.push({ mode: 'terminal', label: '终端', icon: Terminal, granted: r.access.channels.includes('shell') })
     if (s.channel === 'files') out.push({ mode: 'files', label: '文件', icon: FolderOpen, granted: r.access.channels.includes('files') })
     if (s.channel === 'sql') out.push({ mode: 'sql', label: 'SQL', icon: Database, granted: r.access.channels.includes('sql') })
+    if (s.channel === 'web') out.push({ mode: 'web', label: '网站', icon: Globe2, granted: r.access.channels.includes('web') })
   }
   return out
 })
@@ -187,6 +191,7 @@ function switchMode(m: Mode) {
       <template v-else>
         <TerminalPane v-if="mode === 'terminal'" :resource-id="resource.id" :resource-name="resource.name" />
         <SqlConsole v-else-if="mode === 'sql'" :resource-id="resource.id" />
+        <WebSessionView v-else-if="mode === 'web'" :resource-id="resource.id" />
         <FileBrowser v-else :resource-id="resource.id" :kind="resource.type === 'storage' ? 'storage' : 'files'" />
       </template>
     </div>

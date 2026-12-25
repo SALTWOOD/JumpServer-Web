@@ -36,7 +36,7 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
       const isAdmin = user.role === 'admin'
       const rows = all<any>('SELECT * FROM resources ORDER BY updated_at DESC')
       const accessibleRows = rows.filter((r) => getEffectiveAccess(user, r).channels.length > 0)
-      const byType: Record<ResourceType, number> = { server: 0, storage: 0, database: 0 }
+      const byType: Record<ResourceType, number> = { server: 0, storage: 0, database: 0, website: 0 }
       for (const r of accessibleRows) byType[r.type as ResourceType] = (byType[r.type as ResourceType] || 0) + 1
       const countStatus = (list: any[], s: string) => list.filter((r) => r.status === s).length
       const scopeRows = isAdmin ? rows : accessibleRows
@@ -61,10 +61,10 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
           label,
           desktop: count(['desktop']),
           terminal: count(['shell']),
-          data: count(['files', 'sql']),
+          data: count(['files', 'sql', 'web']),
         })
       }
-      const byChannel: Record<string, number> = { desktop: 0, shell: 0, files: 0, sql: 0 }
+      const byChannel: Record<string, number> = { desktop: 0, shell: 0, files: 0, sql: 0, web: 0 }
       for (const s of sessionPool) byChannel[s.channel] = (byChannel[s.channel] || 0) + 1
       const ended = sessionPool.filter((s) => s.status === 'ended' && s.ended_at)
       const avgDurationSeconds = ended.length

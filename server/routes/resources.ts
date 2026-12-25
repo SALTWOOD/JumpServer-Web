@@ -28,9 +28,11 @@ import type {
   ServerConfig,
   ShellConfig,
   StorageConfig,
+  WebsiteConfig,
 } from '../../shared/types.js'
+import { matchHost, normalizeAllowedHosts } from '../services/site-whitelist.js'
 
-const TYPES: ResourceType[] = ['server', 'storage', 'database']
+const TYPES: ResourceType[] = ['server', 'storage', 'database', 'website']
 
 function str(v: unknown): string {
   return v === undefined || v === null ? '' : String(v).trim()
@@ -46,6 +48,7 @@ function allowedSlots(type: ResourceType): SecretSlot[] {
   if (type === 'server') return ['desktop', 'shell', 'files']
   if (type === 'storage') return ['storage']
   if (type === 'database') return ['database']
+  if (type === 'website') return ['website']
   return []
 }
 
@@ -282,9 +285,37 @@ function normalizeDatabase(input: any): DatabaseConfig {
   }
 }
 
+function normalizeWebsite(input: any): WebsiteConfig {
+  const raw = input || {}
+  const urlInput = str(raw.url)
+  if (!urlInput) throw badRequest('请填写网站入口地址')
+  if (urlInput.startsWith('demo://')) {
+    const slug = urlInput.slice('demo://'.length).replace(/^\/+|\/+$/g, '').toLowerCase()
+    if (!/^[a-z0-9-]{1,40}$/.test(slug)) throw badRequest('演示站点标识无效')
+    const { hosts, invalid } = normalizeAllowedHosts(raw.allowedHosts?.length ? raw.allowedHosts : [`${slug}.demo.local`])
+    if (invalid.length) throw badRequest(`可用域格式无效：${invalid.slice(0, 3).join('、')}`)
+    return { url: `demo://${slug}`, demoSlug: slug, allowedHosts: hosts }
+  }
+  let u: URL
+  try {
+    u = new URL(urlInput)
+  } catch {
+    throw badRequest('网站入口地址必须是合法的 URL')
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw badRequest('网站入口地址仅支持 http:// 或 https://')
+  if (u.username || u.password) throw badRequest('网站地址不要包含账号密码，请单独填写访问凭据')
+  const { hosts, invalid } = normalizeAllowedHosts(raw.allowedHosts)
+  if (invalid.length) throw badRequest(`可用域格式无效：${invalid.slice(0, 3).join('、')}`)
+  if (!hosts.length) throw badRequest('请至少填写一个可用域（默认白名单，未列出的域名一律拒绝）', 'allowed_hosts_required')
+  const host = u.hostname.toLowerCase()
+  if (!matchHost(host, hosts)) throw badRequest(`入口域名 ${host} 必须在可用域白名单内（默认白名单）`, 'entry_host_not_allowed')
+  return { url: urlInput.replace(/\/+$/, ''), allowedHosts: hosts }
+}
+
 function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
   if (type === 'storage') return normalizeStorage(input)
   if (type === 'database') return normalizeDatabase(input)
+  if (type === 'website') return normalizeWebsite(input)
   return normalizeServer(input)
 }
 
@@ -309,6 +340,13 @@ export function extractSecrets(type: ResourceType, input: any): { slot: SecretSl
       } else if (username || password) {
         throw badRequest('WebDAV Basic 认证需要同时填写用户名与密码')
       }
+      continue
+    }
+    if (slot === 'website') {
+      const username = str(s.username)
+      const password = str(s.password ?? s.value)
+      if (username && password) out.push({ slot, kind: 'basic', payload: { username, password } })
+      else if (username || password) throw badRequest('网站 Basic 认证需要同时填写用户名与密码')
       continue
     }
     const value = str(s.value ?? s.password ?? s.privateKey)
@@ -414,6 +452,12 @@ async function probeResource(type: ResourceType, config: ResourceConfig): Promis
       const latency = await tcpProbe(d.host, d.port || 3306)
       return { ok: true, latencyMs: latency, message: `已连通 MySQL 端点 ${d.host}:${d.port || 3306}` }
     }
+    if (type === 'website') {
+      const w = config as WebsiteConfig
+      if (w.url.startsWith('demo://')) return { ok: true, latencyMs: Math.max(1, Date.now() - start), message: '演示内网站点可用' }
+      const res = await fetch(w.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'Jump-Healthcheck/1.0' } })
+      return { ok: res.status < 500, latencyMs: Date.now() - start, message: res.status < 500 ? `站点可达（HTTP ${res.status}）` : `站点返回 HTTP ${res.status}` }
+    }
     const c = normalizeServerConfig(config)
     const rdChannels: ('desktop' | 'shell' | 'files')[] = []
     if (c.desktop) rdChannels.push('desktop')
@@ -518,7 +562,9 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
           ? `新增存储池（${(config as StorageConfig).protocol === 's3' ? 'S3' : 'WebDAV'}）`
           : type === 'database'
             ? '新增数据库（MySQL）'
-            : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
+            : type === 'website'
+              ? `新增网站资源（${(config as WebsiteConfig).url.startsWith('demo://') ? '演示站点' : (config as WebsiteConfig).allowedHosts.length + ' 个可用域'}）`
+              : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
       audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: createdDetail })
       if (secrets.length) audit(req, { action: 'vault.secret.created', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `已加密托管 ${secrets.map((s) => s.slot).join(', ')} 凭据` })
       return reply.send({ resource: toResourceDTO(row, admin) })
@@ -581,6 +627,8 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       tx(() => {
         run("UPDATE active_sessions SET status = 'ended', ended_at = ? WHERE resource_id = ? AND status = 'active'", now, id)
         run('DELETE FROM demo_fs WHERE resource_id = ?', id)
+        run('DELETE FROM site_cookies WHERE resource_id = ?', id)
+        run('DELETE FROM site_storage WHERE resource_id = ?', id)
         run('DELETE FROM resources WHERE id = ?', id)
       })
       audit(req, { action: 'resource.deleted', category: 'resource', targetType: 'resource', targetId: id, targetName: row.name, detail: '删除资源，同时清除托管凭据、访问授权与会话记录' })

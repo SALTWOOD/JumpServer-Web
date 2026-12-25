@@ -14,6 +14,7 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
+import http from 'node:http'
 import WebSocket from 'ws'
 
 // --- Environment must be set BEFORE importing server modules (config reads env at import time)
@@ -267,7 +268,9 @@ try {
     const oldDb = await anon.req('GET', '/api/db/res_order_db/schema')
     check('unauthenticated database API → 401', oldDb.statusCode === 401, `got ${oldDb.statusCode}`)
     const oldSite = await anon.req('GET', '/gateway/site/res_wiki_site/')
-    check('website proxy not present yet → 404', oldSite.statusCode === 404, `got ${oldSite.statusCode}`)
+    check('unauthenticated website proxy → redirect to login', oldSite.statusCode === 302 && String(oldSite.headers.location).startsWith('/login'), `got ${oldSite.statusCode} ${oldSite.headers.location}`)
+    const oldSiteApi = await anon.req('GET', '/api/sites/res_wiki_site/session')
+    check('unauthenticated site session API → 401', oldSiteApi.statusCode === 401, `got ${oldSiteApi.statusCode}`)
   }
 
   // =========================================================================
@@ -304,16 +307,16 @@ try {
   {
     const dash = await admin.req('GET', '/api/dashboard')
     const d = parse(dash)
-    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 8, `total=${d.resources?.total}`)
-    check('resource type map reports 4 servers + 2 storage + 2 databases', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && d.resources?.byType?.database === 2 && Object.keys(d.resources.byType).length === 3, JSON.stringify(d.resources?.byType))
+    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 10, `total=${d.resources?.total}`)
+    check('resource type map reports all 4 types', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && d.resources?.byType?.database === 2 && d.resources?.byType?.website === 2 && Object.keys(d.resources.byType).length === 4, JSON.stringify(d.resources?.byType))
     check('7-day session trend present', Array.isArray(d.sessions?.trend) && d.sessions.trend.length === 7)
-    check('session channel counters include sql', ['desktop', 'shell', 'files', 'sql'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell,sql', JSON.stringify(d.sessions?.byChannel))
+    check('session channel counters include sql + web', ['desktop', 'shell', 'files', 'sql', 'web'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell,sql,web', JSON.stringify(d.sessions?.byChannel))
     check('member stats visible to admin', d.members?.total >= 4 && typeof d.members?.passkeys === 'number')
     check('active sessions list populated', Array.isArray(d.activeSessions) && d.activeSessions.length >= 2)
 
     const list = await admin.req('GET', '/api/resources')
     const body = parse(list)
-    check('GET /api/resources admin → 4 servers + 2 storage + 2 databases', list.statusCode === 200 && body.resources.length === 8 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2 && body.resources.filter((r: any) => r.type === 'database').length === 2, list.body.slice(0, 160))
+    check('GET /api/resources admin → 10 seeded resources across 4 types', list.statusCode === 200 && body.resources.length === 10 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2 && body.resources.filter((r: any) => r.type === 'database').length === 2 && body.resources.filter((r: any) => r.type === 'website').length === 2, list.body.slice(0, 160))
     const raw = list.body
     check('admin API response never leaks vault plaintext', !raw.includes('demo-rustdesk') && !raw.includes('demo-ssh-pass') && !raw.includes('demo-fin-rd-pass'))
 
@@ -336,6 +339,8 @@ try {
     check('database secrets never appear in list', !list.body.includes('demo-mysql'))
     const analyticsDb = body.resources.find((r: any) => r.id === 'res_analytics_db')
     check('res_analytics_db seeded with ssl + maintenance status', analyticsDb?.config?.database === 'analytics' && analyticsDb?.config?.ssl === true && analyticsDb?.status === 'maintenance')
+    const wikiSite = body.resources.find((r: any) => r.id === 'res_wiki_site')
+    check('res_wiki_site is a demo website with whitelist + web channel', wikiSite?.type === 'website' && wikiSite?.config?.url === 'demo://ops-portal' && wikiSite?.config?.allowedHosts?.join(',') === '*.demo.local' && wikiSite?.sessions?.length === 1 && wikiSite.sessions[0].channel === 'web' && wikiSite.sessions[0].protocol === 'http-proxy', JSON.stringify(wikiSite?.config)?.slice(0, 180))
 
     const detail = await admin.req('GET', '/api/resources/res_web01')
     const det = parse(detail)
@@ -383,9 +388,9 @@ try {
 
     // ---- Validation: legacy protocols/types must be rejected -----------------
     const badType = await admin.req('POST', '/api/resources', {
-      payload: { type: 'website', name: 'qa-bad-site', description: '', tags: [], config: { url: 'demo://ops-wiki' } },
+      payload: { type: 'storage_pool', name: 'qa-bad-type', description: '', tags: [], config: {} },
     })
-    check('legacy resource type website rejected → 400', badType.statusCode === 400, `got ${badType.statusCode}`)
+    check('unknown resource type rejected → 400', badType.statusCode === 400, `got ${badType.statusCode}`)
 
     const emptyCfg = await admin.req('POST', '/api/resources', { payload: { type: 'server', name: 'qa-empty', config: {} } })
     check('server without any channel rejected → 400', emptyCfg.statusCode === 400, `got ${emptyCfg.statusCode}`)
@@ -942,7 +947,217 @@ try {
   }
 
   // =========================================================================
-  section('9. Demo desktop launch & demo terminal session')
+  section('9. Website resources (whitelist proxy, cookies/storage, demo sites)')
+  // =========================================================================
+  {
+    const upstreamRequests: string[] = []
+    const upstream = http.createServer((req, res) => {
+      const u = new URL(req.url || '/', 'http://upstream.local')
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(Buffer.from(c)))
+      req.on('end', () => {
+        upstreamRequests.push(`${req.method} ${u.pathname}`)
+        const body = Buffer.concat(chunks).toString('utf8')
+        if (u.pathname === '/') {
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'set-cookie': ['sid=up01; Path=/; HttpOnly', 'theme=light; Path=/'],
+          })
+          res.end(`<!doctype html><html><head><link rel="stylesheet" href="/site.css"></head><body><a href="/page2">p2</a><img src="http://localhost:${upstreamPort}/alt.png"><a href="http://localhost:${upstreamPort}/alt-page">alt</a><a href="http://evil.example/x">evil</a><form action="/submit" method="post"><input name="q"></form></body></html>`)
+          return
+        }
+        if (u.pathname === '/page2') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+          res.end('<html><body>page2 ok</body></html>')
+          return
+        }
+        if (u.pathname === '/alt-page') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ alt: true, host: req.headers.host || '', cookie: req.headers.cookie || '' }))
+          return
+        }
+        if (u.pathname === '/site.css') {
+          res.writeHead(200, { 'content-type': 'text/css' })
+          res.end('body{background:url(/bg.png)}')
+          return
+        }
+        if (u.pathname === '/set-cookie') {
+          res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'jar=jarval; Path=/' })
+          res.end(JSON.stringify({ ok: true }))
+          return
+        }
+        if (u.pathname === '/api/echo') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ cookie: req.headers.cookie || '', auth: req.headers.authorization || '', host: req.headers.host || '', url: req.url || '', method: req.method, body }))
+          return
+        }
+        if (u.pathname === '/redir-ok') {
+          res.writeHead(302, { location: '/page2' })
+          res.end()
+          return
+        }
+        if (u.pathname === '/redir-evil') {
+          res.writeHead(302, { location: 'http://evil.example/secret' })
+          res.end()
+          return
+        }
+        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.end('not found')
+      })
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()))
+    const upstreamPort = (upstream.address() as any).port as number
+    const upBase = `http://127.0.0.1:${upstreamPort}`
+    const b64url = (v: string) => Buffer.from(v, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+    try {
+      // ---- Validation: default-deny whitelist ----
+      const noUrl = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-nourl', config: { allowedHosts: ['127.0.0.1'] } } })
+      check('website without url rejected → 400', noUrl.statusCode === 400, `got ${noUrl.statusCode}`)
+      const badScheme = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-ftp', config: { url: 'ftp://127.0.0.1/', allowedHosts: ['127.0.0.1'] } } })
+      check('website ftp url rejected → 400', badScheme.statusCode === 400, `got ${badScheme.statusCode}`)
+      const credUrl = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-cred', config: { url: 'http://u:p@127.0.0.1/', allowedHosts: ['127.0.0.1'] } } })
+      check('website url with embedded credentials rejected → 400', credUrl.statusCode === 400, `got ${credUrl.statusCode}`)
+      const noHosts = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-nohosts', config: { url: upBase } } })
+      check('website without allowedHosts rejected → 400 allowed_hosts_required', noHosts.statusCode === 400 && parse(noHosts).code === 'allowed_hosts_required', noHosts.body.slice(0, 160))
+      const wrongHost = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-wronghost', config: { url: upBase, allowedHosts: ['corp.example'] } } })
+      check('entry host must be covered by whitelist → 400 entry_host_not_allowed', wrongHost.statusCode === 400 && parse(wrongHost).code === 'entry_host_not_allowed', wrongHost.body.slice(0, 180))
+      const badPattern = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-badpattern', config: { url: upBase, allowedHosts: ['*'] } } })
+      check('invalid whitelist pattern rejected → 400', badPattern.statusCode === 400, `got ${badPattern.statusCode}`)
+      const wildcardOk = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-wild', config: { url: 'https://app.corp.example/', allowedHosts: ['*.corp.example'] } } })
+      const wildId = parse(wildcardOk).resource?.id || ''
+      if (wildId) cleanupResourceIds.push(wildId)
+      check('wildcard whitelist *.corp.example covers app.corp.example', wildcardOk.statusCode === 200 && parse(wildcardOk).resource?.config?.allowedHosts?.join(',') === '*.corp.example', wildcardOk.body.slice(0, 180))
+
+      // ---- Create real proxied site with whitelist + Basic credentials ----
+      const webPass = 'web-basic-pass-123'
+      const created = await admin.req('POST', '/api/resources', {
+        payload: {
+          type: 'website',
+          name: 'qa-intranet-web',
+          description: 'QA 网站代理',
+          config: { url: upBase, allowedHosts: ['127.0.0.1', 'localhost'] },
+          secrets: { website: { slot: 'website', kind: 'basic', username: 'webuser', password: webPass } },
+        },
+      })
+      const webId = parse(created).resource?.id || ''
+      cleanupResourceIds.push(webId)
+      const wcfg = parse(created).resource?.config
+      check('website resource created with whitelist + basic secret slot', created.statusCode === 200 && wcfg?.url === upBase && wcfg?.allowedHosts?.join(',') === '127.0.0.1,localhost' && parse(created).resource?.secretSlots?.[0]?.slot === 'website' && parse(created).resource?.secretSlots?.[0]?.kind === 'basic' && !created.body.includes(webPass) && !created.body.includes('webuser'), created.body.slice(0, 240))
+
+      // ---- Access control ----
+      const memberDenied = await member.req('GET', `/gateway/site/${webId}/`)
+      check('member without web grant is blocked → 403', memberDenied.statusCode === 403, `got ${memberDenied.statusCode}`)
+      const memberSessionDenied = await member.req('GET', `/api/sites/${webId}/session`)
+      check('member without web grant cannot read site session → 403', memberSessionDenied.statusCode === 403 && parse(memberSessionDenied).code === 'channel_forbidden', memberSessionDenied.body.slice(0, 140))
+      const grantWeb = await admin.req('POST', '/api/access/grants', { payload: { resourceId: webId, subjectType: 'user', subjectId: 'usr_chen', channels: ['web'] } })
+      check('grant web channel to member', grantWeb.statusCode === 200 && parse(grantWeb).grant?.channels?.join(',') === 'web')
+      const wrongChannel = await admin.req('POST', '/api/access/grants', { payload: { resourceId: webId, subjectType: 'user', subjectId: 'usr_zhou', channels: ['files'] } })
+      check('website rejects non-web channels in grants → 400', wrongChannel.statusCode === 400, `got ${wrongChannel.statusCode}`)
+
+      // ---- HTML rewriting + injected runtime (admin) ----
+      const page = await admin.req('GET', `/gateway/site/${webId}/`)
+      const html = page.body
+      check('proxied HTML loads through Jump gateway', page.statusCode === 200 && String(page.headers['content-type']).includes('text/html'), `status=${page.statusCode}`)
+      check('gateway response is embeddable (no frame deny / CSP from Jump)', !page.headers['x-frame-options'] && !String(page.headers['content-security-policy'] || '').includes('frame-ancestors'), JSON.stringify({ xf: page.headers['x-frame-options'], csp: page.headers['content-security-policy'] }))
+      check('HTML injects runtime + session sync endpoints', html.includes('window.__JUMP_DATA__') && html.includes('/__jump/storage') && html.includes('/__jump/cookie') && html.includes(`/gateway/site/${webId}`))
+      check('root-relative links/assets rewritten to gateway prefix', html.includes(`/gateway/site/${webId}/site.css`) && html.includes(`/gateway/site/${webId}/page2`))
+      const altMatch = html.match(new RegExp(`/gateway/site/${webId}/__xh/[A-Za-z0-9_-]+/alt-page`))
+      check('absolute URL on another whitelisted host rewritten to __xh proxy path', !!altMatch, html.slice(0, 300))
+      check('non-whitelisted absolute link left untouched (never proxied)', html.includes('http://evil.example/x'))
+      check('form action rewritten to gateway prefix', html.includes(`action="/gateway/site/${webId}/submit"`))
+
+      const css = await admin.req('GET', `/gateway/site/${webId}/site.css`)
+      check('proxied CSS rewrites url() references via gateway', css.statusCode === 200 && String(css.headers['content-type']).includes('text/css') && css.body.includes(`/gateway/site/${webId}/bg.png`), css.body.slice(0, 120))
+
+      // ---- Alternate allowed host + whitelist rejection ----
+      const altPage = await admin.req('GET', altMatch![0], { headers: { accept: 'application/json' } })
+      const altJson = parse(altPage)
+      check('alternate allowed host is proxied through Jump backend', altPage.statusCode === 200 && altJson.alt === true && String(altJson.host).includes(`localhost:${upstreamPort}`), altPage.body.slice(0, 160))
+      const blockedAlt = await admin.req('GET', `/gateway/site/${webId}/__xh/${b64url('http://evil.example')}/x`, { headers: { accept: 'application/json' } })
+      check('alternate host outside whitelist blocked → 403 host_not_allowed', blockedAlt.statusCode === 403 && parse(blockedAlt).code === 'host_not_allowed', blockedAlt.body.slice(0, 160))
+
+      // ---- Redirect handling ----
+      const redirOk = await admin.req('GET', `/gateway/site/${webId}/redir-ok`)
+      check('allowed redirect rewritten back to gateway path', redirOk.statusCode === 302 && String(redirOk.headers.location).startsWith(`/gateway/site/${webId}`) && String(redirOk.headers.location).includes('/page2'), `loc=${redirOk.headers.location}`)
+      const redirEvil = await admin.req('GET', `/gateway/site/${webId}/redir-evil`, { headers: { accept: 'application/json' } })
+      check('redirect to non-whitelisted host blocked → 403 host_not_allowed', redirEvil.statusCode === 403 && parse(redirEvil).code === 'host_not_allowed', redirEvil.body.slice(0, 160))
+      check('blocked redirect never followed to evil host path', !upstreamRequests.some((r) => r.endsWith('/secret')))
+
+      // ---- Cookie jar, Basic auth header, POST forwarding ----
+      const setCookie = await admin.req('GET', `/gateway/site/${webId}/set-cookie`)
+      check('upstream response with Set-Cookie relayed', setCookie.statusCode === 200)
+      const echo = parse(await admin.req('GET', `/gateway/site/${webId}/api/echo`, { headers: { accept: 'application/json' } }))
+      const basicExpected = 'Basic ' + Buffer.from(`webuser:${webPass}`).toString('base64')
+      check('cookie jar injects stored cookies upstream', String(echo.cookie).includes('jar=jarval') && String(echo.cookie).includes('sid=up01'), String(echo.cookie))
+      check('Basic auth secret injected upstream (never sent to browser)', echo.auth === basicExpected)
+      check('upstream receives original Host header', String(echo.host).includes(`127.0.0.1:${upstreamPort}`), String(echo.host))
+      const postEcho = await admin.req('POST', `/gateway/site/${webId}/api/echo`, { payload: { hello: 'world' }, headers: { accept: 'application/json', 'content-type': 'application/json' } })
+      const postJson = parse(postEcho)
+      check('POST body forwarded to upstream (JSON)', postEcho.statusCode === 200 && postJson.method === 'POST' && String(postJson.body).includes('world'), postEcho.body.slice(0, 180))
+
+      // ---- Session inspector (masked secrets) + reset ----
+      const sessRes = await admin.req('GET', `/api/sites/${webId}/session`)
+      const sess = parse(sessRes)
+      const jarCookie = sess.cookies?.find((c: any) => c.name === 'jar')
+      const sidCookie = sess.cookies?.find((c: any) => c.name === 'sid')
+      check('site session inspector lists server-side cookies', sessRes.statusCode === 200 && jarCookie?.domain === '127.0.0.1' && jarCookie?.size === 6 && sess.allowedHosts?.join(',') === '127.0.0.1,localhost' && sess.url === upBase, sessRes.body.slice(0, 260))
+      check('session inspector masks cookie values and hides httpOnly', jarCookie?.valuePreview !== 'jarval' && sidCookie?.httpOnly === true && sidCookie?.valuePreview === '••••••')
+      check('session inspector response contains no cookie/auth plaintext', !sessRes.body.includes('jarval') && !sessRes.body.includes('up01') && !sessRes.body.includes(webPass) && !sessRes.body.includes('webuser'))
+      const resetSite = await admin.req('POST', `/api/sites/${webId}/reset`)
+      check('site session reset clears cookies/storage', resetSite.statusCode === 200 && parse(await admin.req('GET', `/api/sites/${webId}/session`)).cookies?.length === 0)
+      const echoAfterReset = parse(await admin.req('GET', `/gateway/site/${webId}/api/echo`, { headers: { accept: 'application/json' } }))
+      check('reset cookies no longer sent upstream (Basic auth still injected)', !String(echoAfterReset.cookie).includes('jar=jarval') && echoAfterReset.auth === basicExpected, String(echoAfterReset.cookie))
+
+      // ---- PATCH whitelist removes alternate host → blocked ----
+      const patchWhitelist = await admin.req('PATCH', `/api/resources/${webId}`, { payload: { config: { url: upBase, allowedHosts: ['127.0.0.1'] } } })
+      check('PATCH website whitelist keeps basic secret', patchWhitelist.statusCode === 200 && parse(patchWhitelist).resource?.config?.allowedHosts?.join(',') === '127.0.0.1' && parse(patchWhitelist).resource?.secretSlots?.[0]?.configured === true && !patchWhitelist.body.includes(webPass), patchWhitelist.body.slice(0, 180))
+      const altBlockedAfterPatch = await admin.req('GET', `/gateway/site/${webId}/__xh/${b64url(`http://localhost:${upstreamPort}`)}/alt-page`, { headers: { accept: 'application/json' } })
+      check('alternate host removed from whitelist is now blocked', altBlockedAfterPatch.statusCode === 403 && parse(altBlockedAfterPatch).code === 'host_not_allowed')
+
+      // ---- Probe + member access after grant ----
+      const tested = await admin.req('POST', `/api/resources/${webId}/test`)
+      check('website health probe reaches configured site', tested.statusCode === 200 && /HTTP 200/.test(parse(tested).message || ''), tested.body.slice(0, 160))
+      const memberPage = await member.req('GET', `/gateway/site/${webId}/`)
+      check('granted member loads proxied site', memberPage.statusCode === 200 && memberPage.body.includes('window.__JUMP_DATA__'))
+      const memberDetail = await member.req('GET', `/api/resources/${webId}`)
+      check('member resource view hides website config/credentials', memberDetail.statusCode === 200 && parse(memberDetail).resource?.config === null && !memberDetail.body.includes(webPass) && !memberDetail.body.includes('webuser'), memberDetail.body.slice(0, 180))
+
+      // ---- Built-in demo websites ----
+      const demoPage = await member.req('GET', '/gateway/site/res_wiki_site/')
+      check('member loads demo intranet site through proxy', demoPage.statusCode === 200 && String(demoPage.headers['content-type']).includes('text/html') && demoPage.body.includes('Nebula 运维门户') && demoPage.body.includes('window.__JUMP_DATA__') && demoPage.body.includes('/gateway/site/res_wiki_site/'), demoPage.body.slice(0, 180))
+      check('demo HTML rewritten (css/js via gateway, not internal demo path)', demoPage.body.includes('/gateway/site/res_wiki_site/style.css') && demoPage.body.includes('/gateway/site/res_wiki_site/app.js') && !demoPage.body.includes('/demo-sites/'))
+      const demoCss = await member.req('GET', '/gateway/site/res_wiki_site/style.css')
+      check('demo site stylesheet served through proxy', demoCss.statusCode === 200 && String(demoCss.headers['content-type']).includes('text/css') && demoCss.body.includes('font-family'))
+      const demoApi = await member.req('GET', '/gateway/site/res_wiki_site/api/status', { headers: { accept: 'application/json' } })
+      check('demo site JSON endpoint proxied unchanged', demoApi.statusCode === 200 && parse(demoApi).ok === true && parse(demoApi).site === 'ops-portal', demoApi.body.slice(0, 140))
+      const guide = await member.req('GET', '/gateway/site/res_wiki_site/guide')
+      check('demo sub-page routed correctly', guide.statusCode === 200 && guide.body.includes('使用说明'))
+
+      const storeSync = await member.req('PUT', '/gateway/site/res_wiki_site/__jump/storage', { payload: { op: 'set', key: 'jump.theme', value: 'dark' } })
+      check('proxy storage sync endpoint → 204', storeSync.statusCode === 204, `got ${storeSync.statusCode}`)
+      const cookieSync = await member.req('POST', '/gateway/site/res_wiki_site/__jump/cookie', { payload: { cookie: 'jump_test=abc123', host: 'ops-portal.demo.local' } })
+      check('proxy cookie sync endpoint → 204', cookieSync.statusCode === 204, `got ${cookieSync.statusCode}`)
+      const demoSession = parse(await member.req('GET', '/api/sites/res_wiki_site/session'))
+      check('site session inspector returns synced storage', demoSession.storage?.some((x: any) => x.key === 'jump.theme' && x.value === 'dark'), JSON.stringify(demoSession).slice(0, 180))
+      check('site session inspector returns server-side cookie (masked)', demoSession.cookies?.some((c: any) => c.name === 'jump_test' && c.size === 6 && c.valuePreview !== 'abc123'), JSON.stringify(demoSession.cookies).slice(0, 180))
+      check('site session DTO reports whitelist + demo url', demoSession.url === 'demo://ops-portal' && demoSession.allowedHosts?.join(',') === '*.demo.local')
+      const resetDemo = await member.req('POST', '/api/sites/res_wiki_site/reset')
+      check('POST /api/sites/:id/reset clears session data', resetDemo.statusCode === 200 && parse(resetDemo).ok === true)
+      const afterResetDemo = parse(await member.req('GET', '/api/sites/res_wiki_site/session'))
+      check('storage + cookies emptied after reset', afterResetDemo.storage.length === 0 && afterResetDemo.cookies.length === 0)
+
+      const ticketDenied = await member.req('GET', '/api/sites/res_ticket_site/session')
+      check('member can inspect another granted demo site (ops has web on both)', ticketDenied.statusCode === 200)
+      const noWebGrant = await member.req('GET', `/api/sites/${wildId}/session`)
+      check('ungranted website session API → 403', noWebGrant.statusCode === 403, `got ${noWebGrant.statusCode}`)
+    } finally {
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    }
+  }
+
+  // =========================================================================
+  section('10. Demo desktop launch & demo terminal session')
   // =========================================================================
   {
     const launch = await member.req('POST', '/api/connect/desktop/res_web01')
@@ -1001,7 +1216,7 @@ try {
   }
 
   // =========================================================================
-  section('10. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
+  section('11. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
   // =========================================================================
   const fake = await startFakeRustDesk({ targetId: '555000111', password: RD_PASSWORD, hostname: 'fake-rustdesk-host', strictKey: true })
   try {
@@ -1297,7 +1512,7 @@ try {
   }
 
   // =========================================================================
-  section('11. RustDesk direct mode, direct-punch response & relay fallback')
+  section('12. RustDesk direct mode, direct-punch response & relay fallback')
   // =========================================================================
   {
     // ---------------- A. Direct mode: plain TCP straight to the host's direct-access port ----------------
@@ -1467,7 +1682,7 @@ try {
   }
 
   // =========================================================================
-  section('12. Organization: members, groups, invites')
+  section('13. Organization: members, groups, invites')
   // =========================================================================
   {
     const users = await admin.req('GET', '/api/users')
@@ -1515,7 +1730,7 @@ try {
   }
 
   // =========================================================================
-  section('13. Settings, audit trail & session cookie lifecycle')
+  section('14. Settings, audit trail & session cookie lifecycle')
   // =========================================================================
   {
     const get = await admin.req('GET', '/api/settings')
