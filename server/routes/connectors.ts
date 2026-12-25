@@ -46,7 +46,6 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const row = getResourceRow(id)
-      if (row.type !== 'server') throw badRequest('该资源不支持图形会话')
       requireChannel(user, row, 'desktop')
       const cfg = parseResourceConfig(row) as ServerConfig
       if (!cfg.desktop || cfg.desktop.protocol !== 'rustdesk') throw badRequest('该服务器未配置图形会话', 'channel_missing')

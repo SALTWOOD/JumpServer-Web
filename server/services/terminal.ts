@@ -49,11 +49,6 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     socket.close(4404, 'not_found')
     return
   }
-  if (row.type !== 'server') {
-    send(socket, { type: 'error', code: 'bad_resource', message: '该资源不提供命令行会话' })
-    socket.close(4400, 'bad_resource')
-    return
-  }
   if (!getEffectiveAccess(user, row).channels.includes('shell')) {
     audit(req, {
       action: 'access.denied',

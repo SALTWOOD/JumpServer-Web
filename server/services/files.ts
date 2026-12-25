@@ -172,16 +172,12 @@ function sftpReadFile(sftp: any, path: string): Promise<Buffer> {
 }
 
 export function fileRootPath(row: ResourceRow): string {
-  if (row.type === 'server') {
-    const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
-    if (cfg.files?.protocol === 'rustdesk') return rdVirtualRoot(cfg)
-    return resolveSftpPath(cfg.files?.rootPath || '/', '/')
-  }
-  return '/'
+  const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
+  if (cfg.files?.protocol === 'rustdesk') return rdVirtualRoot(cfg)
+  return resolveSftpPath(cfg.files?.rootPath || '/', '/')
 }
 
 export async function listFiles(row: ResourceRow, rawPath?: string): Promise<FileListing> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -200,7 +196,6 @@ export async function listFiles(row: ResourceRow, rawPath?: string): Promise<Fil
 }
 
 export async function downloadFile(row: ResourceRow, rawPath: string): Promise<{ name: string; stream: Readable; size?: number }> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -223,7 +218,6 @@ export async function downloadFile(row: ResourceRow, rawPath: string): Promise<{
 }
 
 export async function uploadFileToDir(row: ResourceRow, rawDir: string, rawName: string, data: Buffer): Promise<ResourceFileEntry> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -245,7 +239,6 @@ export async function uploadFileToDir(row: ResourceRow, rawDir: string, rawName:
 }
 
 export async function makeDirectory(row: ResourceRow, rawPath: string): Promise<ResourceFileEntry> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -270,7 +263,6 @@ export async function makeDirectory(row: ResourceRow, rawPath: string): Promise<
 }
 
 export async function deletePath(row: ResourceRow, rawPath: string): Promise<void> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -290,7 +282,6 @@ export async function deletePath(row: ResourceRow, rawPath: string): Promise<voi
 }
 
 export async function renamePath(row: ResourceRow, rawFrom: string, rawTo: string): Promise<void> {
-  if (row.type !== 'server') throw badRequest('该资源不支持文件管理')
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')

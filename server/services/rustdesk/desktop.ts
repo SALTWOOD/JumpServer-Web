@@ -61,11 +61,6 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
     socket.close(4404, 'not_found')
     return
   }
-  if (row.type !== 'server') {
-    sendJson(socket, { type: 'error', code: 'bad_resource', message: '该资源不提供图形会话' })
-    socket.close(4400, 'bad_resource')
-    return
-  }
   if (!getEffectiveAccess(user, row).channels.includes('desktop')) {
     audit(req, {
       action: 'access.denied',

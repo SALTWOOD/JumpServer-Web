@@ -103,7 +103,7 @@ function normalizeServer(input: any): ServerConfig {
   const address = str(raw.address)
   if (os) cfg.os = os
   if (address) cfg.address = address
-  const macInput = str(raw.mac ?? raw.macAddress)
+  const macInput = str(raw.mac)
   if (macInput) {
     const mac = normalizeMac(macInput)
     if (!mac) throw badRequest('MAC 地址格式无效（例如 AA:BB:CC:DD:EE:FF）')
@@ -227,8 +227,7 @@ function normalizeServer(input: any): ServerConfig {
   return cfg
 }
 
-function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
-  if (type !== 'server') throw badRequest('仅支持服务器资源')
+function normalizeConfig(input: unknown): ResourceConfig {
   return normalizeServer(input)
 }
 
@@ -363,7 +362,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       if (!name) throw badRequest('请填写资源名称')
       if (name.length > 60) throw badRequest('资源名称不能超过 60 个字符')
       if (get('SELECT id FROM resources WHERE name = ?', name)) throw badRequest('已存在同名资源，请更换名称')
-      const config = normalizeConfig(type, body.config)
+      const config = normalizeConfig(body.config)
       const secrets = extractSecrets(type, body.secrets)
       const id = randomId('res', 6)
       const now = nowIso()
@@ -404,7 +403,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       if (!name) throw badRequest('资源名称不能为空')
       if (name !== row.name && get('SELECT id FROM resources WHERE name = ? AND id != ?', name, id)) throw badRequest('已存在同名资源')
       const existingConfig = parseResourceConfig(row)
-      const config = body.config !== undefined ? normalizeConfig(row.type, body.config) : existingConfig
+      const config = body.config !== undefined ? normalizeConfig(body.config) : existingConfig
       const secrets = extractSecrets(row.type, body.secrets)
       const now = nowIso()
       tx(() => {

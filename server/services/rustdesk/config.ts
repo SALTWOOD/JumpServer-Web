@@ -85,7 +85,7 @@ export function normalizeServerConfig(raw: any): ServerConfig {
   if (!raw || typeof raw !== 'object') return cfg
   if (typeof raw.os === 'string' && raw.os) cfg.os = raw.os
   if (typeof raw.address === 'string' && raw.address) cfg.address = raw.address
-  const mac = normalizeMac(raw.mac ?? raw.macAddress)
+  const mac = normalizeMac(raw.mac)
   if (mac) cfg.mac = mac
   if (raw.desktop && typeof raw.desktop === 'object' && raw.desktop.protocol === 'rustdesk') {
     const rd = raw.desktop.rustdesk || {}
