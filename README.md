@@ -4,7 +4,7 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 
 - 前端：Vue 3 + TypeScript + Vite + Tailwind CSS v4（shadcn 风格自建设计系统，明/暗主题），图形会话使用 **WebCodecs + Canvas** 解码
 - 后端：Fastify 5 + SQLite（Node 内置 `node:sqlite`）+ WebSocket + 原生连接器（`ssh2` 中继、内置 RustDesk 协议桥接）
-- 登录：`@simplewebauthn/server` + `@simplewebauthn/browser`，**仅 Passkey**，不存在密码登录接口
+- 登录：`@simplewebauthn/server` + `@simplewebauthn/browser`，**仅 Passkey**，注册与登录均要求认证器完成用户验证（如 PIN 或生物识别），不支持用户验证的设备无法使用
 - 加密：AES-256-GCM 保险库（`v1.<iv>.<tag>.<ciphertext>`），API 永不回传明文
 - RustDesk 协议：后端纯 TypeScript 实现（protobuf 编解码、BytesCodec 分帧、sodium secretbox / X25519 KX、rendezvous 打洞、中继配对、端到端握手与登录）
 
@@ -20,7 +20,7 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器 / 存储池）、`/workspace/:id/sql`（可视化数据表编辑 + SQL 命令行）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
 | 会话记录 | 全部活跃/历史会话、时长、通道、协议、客户端 IP；管理员可强制结束任意会话 |
 | 访问控制 | 资源 ×（成员 / 分组）× 通道的授权矩阵，直接授权 ∪ 分组授权，支持逐通道细化 |
-| 成员与分组 | 成员角色/状态/分组管理、强制下线、Passkey 数量；邀请链接创建/复制/撤销；分组颜色、成员管理 |
+| 成员与分组 | 仅管理员可查询完整分组和成员名单，支持角色/状态/分组管理、强制下线、Passkey 数量；邀请链接创建/复制/撤销；分组颜色、成员管理 |
 | 审计日志 | 分类/状态/操作者/关键词筛选、分页、导出当前页 CSV |
 | 系统设置 | 工作空间名称、Passkey-only / 会话有效期 / 保险库状态、RustDesk 桥接状态 |
 
@@ -31,6 +31,13 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | `desktop` 图形会话 | **RustDesk** | Jump 后端桥接 RustDesk 协议；视频流与输入事件经 `/ws/desktop/:id` 中继，浏览器仅看到编码视频帧 |
 | `shell` 命令行会话 | **SSH**（Jump 经 `ssh2` 中继）· **RustDesk 终端**（`TerminalAction`/`TerminalResponse` 桥接） | RustDesk 终端默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
 | `files` 文件管理 | **SFTP**（Jump 经 `ssh2` 中继）· **RustDesk 文件传输**（`FileAction`/`FileResponse` 桥接） | RustDesk 文件传输默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
+
+**升级注意事项**
+
+- SSH 和 SFTP 分别必填 OpenSSH SHA256 主机指纹。旧资源需补录后才能连接。在可信主机控制台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256` 核对实际协商的主机密钥，复制完整的 `SHA256:…` 字段。更换主机密钥时重新核对。TCP 健康检查仅判断端口可达。
+- SFTP 逐级检查路径并拒绝符号链接和特殊文件。远端仍应配置专用账户、ChrootDirectory 和 internal-sftp，避免并发替换路径或硬链接导致越界。
+- 新旧 MySQL 资源的普通成员默认仅能浏览指定默认库，未设置默认库时拒绝浏览。开启“允许授权成员执行任意 SQL 和编辑数据”后，该资源的全部 SQL 成员可使用托管账户的全部数据库权限。请分开配置只读和读写资源，使用专用低权限账户，限制服务端查询时长和连接数。
+- MySQL 每条请求限时 20 秒，结果数据预算 8 MiB，控制台最多返回 1000 行。超限断开连接，不能保证数据库端已停止或回滚。SQL 历史仅在当前页面保留。
 
 三类通道彼此独立：一台主机可以只开图形会话，也可以只开 SSH 终端，或任意组合；未配置的通道不会出现在工作台与授权面板中。
 
@@ -44,10 +51,10 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 ### 数据库资源（MySQL）
 
 - 数据库使用 `sql` 通道，密码托管在 `database` 槽位。成员能浏览获准访问的库表。MySQL 启用 TLS 时会验证证书链和主机名。使用私有 CA 时，请在服务启动前将 `NODE_EXTRA_CA_CERTS` 指向受信任的 PEM 文件。
-- **SQL 命令行**：`POST /api/db/:id/query` 在服务端执行，支持多语句结果集、影响行数、插入 ID 与耗时统计；CodeMirror 6 编辑器提供表名/字段自动补全与执行历史。
+- **SQL 命令行**：`POST /api/db/:id/query` 在服务端执行，生产环境支持单语句、单结果集、影响行数、插入 ID 与耗时统计；CodeMirror 6 编辑器提供表名/字段自动补全与执行历史。
 - **可视化编辑**：`GET /api/db/:id/rows` 分页读取数据表（含列类型、可空、主键元数据），`POST/PATCH /api/db/:id/rows`、`POST /api/db/:id/rows/delete` 按主键新增 / 更新 / 删除数据行；无主键的数据表在可视化界面中只读（返回 `no_primary_key`），可通过 SQL 命令行修改。
 - 所有标识符均按 `` `name` `` 转义并使用参数占位符，数据库名 / 表名 / 字段名先经结构校验；审计记录 `db.query` / `db.row.insert` / `db.row.update` / `db.row.delete`（不记录密码与字段值）。
-- 演示模式内置 `res_order_db`（shop）与 `res_analytics_db`（analytics）两个本地 SQLite 沙箱数据库（`data/demo-db-*.sqlite`），完整模拟 MySQL 表结构与数据。
+- 演示模式内置 `res_order_db`（shop）与 `res_analytics_db`（analytics）两个本地 SQLite 沙箱数据库（`data/preview/demo-db-*.sqlite`），完整模拟 MySQL 表结构与数据。
 
 ### RustDesk 连接模式
 
@@ -97,7 +104,7 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 ### WOL 远程唤醒
 
 - 在资源的「编辑配置」中填写 **MAC 地址**（支持 `AA:BB:CC:DD:EE:FF`、`AA-BB-...`、`AABB.CCDD.EEFF` 或 12 位十六进制），保存时统一规范化为大写冒号格式；组播、全零地址会被拒绝。
-- 拥有该资源任意会话通道授权（或管理员）的用户可在资源详情页点击「网络唤醒」，后端通过 UDP 广播发送 102 字节 WOL 魔术包（6 × `0xFF` + 16 × MAC）；无权限或未配置 MAC 分别返回 `403` / `400 mac_missing`。
+- 管理员及获得独立「网络唤醒」权限的成员可在资源详情页点击「网络唤醒」，后端通过 UDP 广播发送 102 字节 WOL 魔术包（6 × `0xFF` + 16 × MAC）；资源不可见时返回 404，缺少唤醒权限或未配置 MAC 分别返回 `403` / `400 mac_missing`。
 - 成员 DTO 只返回 `wolEnabled`，不暴露 MAC 地址；唤醒操作写入审计（`resource.wol`，不记录 MAC）。
 - 发送目标由 `JUMP_WOL_BROADCAST`（默认 `255.255.255.255`）与 `JUMP_WOL_PORT`（默认 `9`）控制；实际发送进程（原生 Jump 或 Compose 的 Relay）应与目标主机处于同一广播域，或把广播地址设为该网段定向广播地址（如 `192.168.0.255`）。目标主机需在 BIOS / 网卡设置中开启 Wake-on-LAN。
 
@@ -118,7 +125,7 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 ```bash
 pnpm install
 
-# 开发模式（API :8787 + Vite :5173，默认开启演示模式）
+# 开发模式（API :8787 + Vite :5173，默认关闭演示模式，数据目录 data/development）
 pnpm dev
 # 打开 http://localhost:5173
 
@@ -134,7 +141,7 @@ pnpm start:demo
 
 ### 演示模式
 
-`JUMP_DEMO_MODE=1` 时后端自动写入演示工作空间「栖川科技」：
+非生产环境显式设置 `JUMP_DEMO_MODE=1` 时，默认使用独立目录 `data/preview`。不要将演示目录与生产数据混用。后端自动写入演示工作空间「栖川科技」：
 
 - 演示账号：管理员 `林知远`、成员 `陈予安`（另有苏晚、周屿等），可在登录页一键进入；真实生产环境请使用 Passkey；
 - 演示服务器 4 台：
@@ -153,7 +160,7 @@ pnpm start:demo
 | `PORT` | 生产 `3000` / 其他 `8787` | HTTP 监听端口 |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `NODE_ENV` | — | `production` 时启用静态资源托管，并默认关闭演示模式 |
-| `JUMP_DEMO_MODE` | 非生产默认开启 | `1` 开启演示模式（演示账号/演示资源/演示登录）；`0` 强制关闭 |
+| `JUMP_DEMO_MODE` | 默认关闭，生产强制关闭 | `1` 开启演示模式（演示账号/演示资源/演示登录）；`0` 强制关闭 |
 | `JUMP_DATA_DIR` | `./data` | SQLite 数据库（`jump.sqlite3`）、`master.key` 与演示数据所在目录 |
 | `JUMP_MASTER_KEY` | 自动生成 `data/master.key` | 保险库主密钥，**32 字节的 base64 字符串**；生产环境强烈建议显式注入并做好备份 |
 | `JUMP_SESSION_TTL_DAYS` | `14` | 登录会话（Cookie）有效期 |
