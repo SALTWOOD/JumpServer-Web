@@ -33,7 +33,7 @@ export const CHANNEL_DESCRIPTION: Record<Channel, string> = {
   shell: 'SSH 或 RustDesk 终端',
   files: 'SFTP 或 RustDesk 文件传输',
   sql: '可视化编辑数据表与 SQL 命令行',
-  web: '经 Jump 后端访问内网站点，Cookie 与 LocalStorage 留在服务端',
+  web: '后端代理访问内网站点，会话数据留在服务端',
 }
 
 /** 官方公共服务器 / 自建 hbbs / 明文直连。 */

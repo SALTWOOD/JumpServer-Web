@@ -141,7 +141,6 @@ async function save() {
           <div class="rounded-xl border px-3.5 py-3" style="border-color: var(--border); background: var(--surface-2)">
             <div class="flex items-center gap-1.5 text-[11px] font-semibold text-3"><KeyRound :size="12" /> 登录方式</div>
             <div class="mt-1 font-bold">仅 Passkey（WebAuthn）</div>
-            <div class="mt-0.5 text-[11px] text-3">无密码登录入口</div>
           </div>
           <div class="rounded-xl border px-3.5 py-3" style="border-color: var(--border); background: var(--surface-2)">
             <div class="flex items-center gap-1.5 text-[11px] font-semibold text-3"><Clock :size="12" /> 会话有效期</div>

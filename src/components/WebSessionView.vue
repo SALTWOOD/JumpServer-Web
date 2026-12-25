@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Globe2, RefreshCw, ExternalLink, Cookie, HardDrive, Trash2, Loader2, ShieldCheck, Lock, AlertCircle,
-  Info, Clock, KeyRound, Database, Timer, CircleCheck, RotateCcw,
+  Clock, KeyRound, Database, Timer, CircleCheck, RotateCcw,
 } from 'lucide-vue-next'
 import ProtocolBadge from '@/components/ProtocolBadge.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -167,7 +167,6 @@ const storageCount = computed(() => session.value?.storage.length || 0)
           <span class="flex h-7 w-7 items-center justify-center rounded-lg" style="background: var(--accent-soft); color: var(--accent-text)"><Lock :size="14" /></span>
           <div class="min-w-0 flex-1">
             <div class="text-[12.5px] font-bold leading-tight">会话数据</div>
-            <div class="text-[10.5px] text-3">服务端加密存储</div>
           </div>
           <button class="btn btn-ghost btn-icon btn-sm" title="立即刷新会话数据" :disabled="sessionLoading" @click="loadSession(true)">
             <RefreshCw :size="13" :class="sessionLoading ? 'animate-spin' : ''" />
@@ -208,7 +207,7 @@ const storageCount = computed(() => session.value?.storage.length || 0)
             <div v-else-if="!cookieCount" class="rounded-xl border border-dashed px-3 py-7 text-center" style="border-color: var(--border-strong)">
               <Cookie :size="20" class="mx-auto text-3" />
               <div class="mt-2 text-[12px] font-bold">还没有捕获到 Cookie</div>
-              <p class="mt-1 text-[11px] leading-relaxed text-2">站点返回的 Set-Cookie 会自动加密保存，并在后续请求中注入。</p>
+              <p class="mt-1 text-[11px] leading-relaxed text-2">自动保存 Set-Cookie 并在后续请求中注入。</p>
             </div>
             <div v-else class="grid gap-2">
               <div v-for="c in session?.cookies || []" :key="c.name + c.domain + c.path" class="rounded-xl border px-3 py-2.5" style="border-color: var(--border); background: var(--surface-2)">
@@ -235,7 +234,7 @@ const storageCount = computed(() => session.value?.storage.length || 0)
             <div v-else-if="!storageCount" class="rounded-xl border border-dashed px-3 py-7 text-center" style="border-color: var(--border-strong)">
               <HardDrive :size="20" class="mx-auto text-3" />
               <div class="mt-2 text-[12px] font-bold">还没有 LocalStorage 数据</div>
-              <p class="mt-1 text-[11px] leading-relaxed text-2">localStorage / sessionStorage 会同步到服务端。</p>
+              <p class="mt-1 text-[11px] leading-relaxed text-2">localStorage / sessionStorage 同步到服务端。</p>
             </div>
             <div v-else class="grid gap-2">
               <div v-for="s in session?.storage || []" :key="s.key" class="rounded-xl border px-3 py-2.5" style="border-color: var(--border); background: var(--surface-2)">
@@ -250,12 +249,8 @@ const storageCount = computed(() => session.value?.storage.length || 0)
           </template>
         </div>
 
-        <!-- footer info / reset -->
+        <!-- footer reset -->
         <div class="shrink-0 border-t p-3" style="border-color: var(--border)">
-          <div class="mb-2.5 flex items-center gap-2 rounded-xl px-3 py-2 text-[11px] text-2" style="background: var(--surface-2); border: 1px solid var(--border)">
-            <Info :size="12" class="shrink-0 text-3" />
-            <span>数据保存在跳板服务器，换设备后仍保持登录状态。</span>
-          </div>
           <button
             class="btn btn-sm w-full"
             :class="confirmReset ? 'btn-danger' : ''"

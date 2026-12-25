@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   UsersRound, Plus, Pencil, Trash2, UserCog, MoreHorizontal, RefreshCw, Search, Check, Loader2,
-  AlertCircle, AlertTriangle, ShieldCheck, Layers, UserMinus, UserPlus, Info, UserCheck,
+  AlertCircle, AlertTriangle, ShieldCheck, Layers, UserMinus, UserPlus, UserCheck,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiMenu from '@/components/ui/UiMenu.vue'
@@ -202,10 +202,6 @@ async function confirmDelete() {
         <input v-model="search" class="input !h-[34px]" placeholder="搜索分组名称、描述或成员…" />
       </div>
       <span class="text-[11.5px] text-3">共 {{ groups.length }} 个分组 · {{ users.length }} 位成员</span>
-      <div class="ml-auto flex items-start gap-2 rounded-xl border px-3 py-2 text-[11.5px] leading-relaxed text-2" style="border-color: var(--border); background: var(--surface)">
-        <Info :size="13" class="mt-0.5 shrink-0 text-3" />
-        <span class="max-w-[420px]">分组授权对组内全部成员生效。</span>
-      </div>
     </div>
 
     <div v-if="loading && !groups.length" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -219,7 +215,7 @@ async function confirmDelete() {
     </div>
 
     <div v-else-if="!filtered.length" class="card">
-      <EmptyState :icon="UsersRound" :title="groups.length ? '没有匹配的分组' : '还没有任何分组'" :description="groups.length ? '请调整搜索关键词。' : '创建分组后可为分组授权资源。'">
+      <EmptyState :icon="UsersRound" :title="groups.length ? '没有匹配的分组' : '还没有任何分组'" :description="groups.length ? undefined : '创建分组后可为其授权。'">
         <button v-if="!groups.length" class="btn btn-primary" @click="openCreate"><Plus :size="15" /> 新建分组</button>
       </EmptyState>
     </div>
@@ -285,7 +281,6 @@ async function confirmDelete() {
     <UiModal
       :open="formOpen"
       :title="editing ? `编辑分组 · ${editing.name}` : '新建分组'"
-      :description="editing ? '修改分组信息' : '创建分组'"
       size="md"
       :close-on-backdrop="!formBusy"
       @update:open="formOpen = $event"
@@ -300,7 +295,7 @@ async function confirmDelete() {
         </div>
         <div>
           <label class="field-label" for="grp-desc">描述（可选）</label>
-          <textarea id="grp-desc" v-model="form.description" class="textarea !min-h-[70px]" maxlength="200" rows="2" placeholder="这个分组负责什么、拥有哪些资源的访问权限…" />
+          <textarea id="grp-desc" v-model="form.description" class="textarea !min-h-[70px]" maxlength="200" rows="2" placeholder="分组用途说明（可选）" />
         </div>
         <div>
           <div class="field-label">标识颜色</div>
@@ -334,7 +329,6 @@ async function confirmDelete() {
     <UiModal
       :open="membersOpen"
       :title="`管理成员 · ${membersTarget?.name || ''}`"
-      description="勾选加入该分组的成员"
       size="md"
       :close-on-backdrop="!membersBusy"
       @update:open="membersOpen = $event"
@@ -398,8 +392,8 @@ async function confirmDelete() {
           </div>
         </div>
         <ul class="mt-3 grid gap-1.5 pl-1 text-[12.2px] leading-relaxed text-2">
-          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 该分组的 {{ deleteTarget.memberCount }} 位成员不会被删除，但会失去通过该分组继承的资源权限。</li>
-          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 与该分组关联的 {{ deleteTarget.grantCount }} 条资源授权记录将一并移除，且不可恢复。</li>
+          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> {{ deleteTarget.memberCount }} 位成员保留，但失去通过该分组继承的权限。</li>
+          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> {{ deleteTarget.grantCount }} 条关联授权将一并移除，不可恢复。</li>
         </ul>
       </template>
       <template #footer>

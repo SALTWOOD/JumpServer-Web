@@ -71,7 +71,7 @@ async function submit() {
     <div class="mb-6">
       <div class="eyebrow mb-3 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> First-run Setup</div>
       <h2 class="text-[28px] font-[780] leading-tight tracking-[-0.035em]">初始化工作空间</h2>
-      <p class="mt-2 text-[13.5px] leading-relaxed text-2">创建初始管理员账号并绑定 Passkey。</p>
+      <p class="mt-2 text-[13.5px] leading-relaxed text-2">创建管理员账号并绑定 Passkey。</p>
     </div>
 
     <form class="grid gap-4" @submit.prevent="submit">

@@ -164,7 +164,6 @@ async function askRemove(g: GrantDTO) {
     <div class="section-head">
       <div>
         <div class="panel-title flex items-center gap-2"><ShieldCheck :size="15" style="color: var(--accent-text)" /> 访问授权</div>
-        <div class="mt-0.5 text-[11.5px] text-3">按成员或分组授权会话通道</div>
       </div>
       <button class="btn btn-primary btn-sm" @click="openAdd"><UserPlus :size="13" /> 添加授权</button>
     </div>
@@ -179,7 +178,6 @@ async function askRemove(g: GrantDTO) {
     <div v-else-if="!grants.length" class="rounded-xl border border-dashed px-4 py-7 text-center" style="border-color: var(--border-strong)">
       <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-xl" style="background: var(--surface-2); color: var(--text-3)"><Lock :size="17" /></div>
       <div class="mt-2.5 text-[12.8px] font-bold">尚未向任何成员或分组开放</div>
-      <p class="mx-auto mt-1 text-[11.5px] text-2">尚未授权，仅管理员可访问。</p>
     </div>
 
     <div v-else class="overflow-hidden rounded-xl border" style="border-color: var(--border)">
@@ -234,7 +232,6 @@ async function askRemove(g: GrantDTO) {
     <UiModal
       :open="modalOpen"
       :title="editing ? `调整授权 · ${editing.subjectName}` : '添加资源授权'"
-      :description="editing ? '修改可用通道' : '选择授权对象与通道'"
       size="md"
       :close-on-backdrop="!saving"
       @update:open="modalOpen = $event"
@@ -258,7 +255,7 @@ async function askRemove(g: GrantDTO) {
               <option value="" disabled>请选择…</option>
               <option v-for="o in subjectOptions" :key="o.id" :value="o.id">{{ o.label }} — {{ o.meta }}</option>
             </select>
-            <div v-if="existingForSubject" class="field-hint" style="color: var(--amber)">该对象已有授权，保存后将更新其会话通道。</div>
+            <div v-if="existingForSubject" class="field-hint" style="color: var(--amber)">该对象已有授权，保存将更新其通道。</div>
           </div>
         </template>
 

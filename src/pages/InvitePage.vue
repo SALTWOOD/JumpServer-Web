@@ -90,7 +90,7 @@ async function accept() {
       <div class="mb-6">
         <div class="eyebrow mb-3 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Invitation</div>
         <h2 class="text-[28px] font-[780] leading-tight tracking-[-0.035em]">加入 {{ invite.workspaceName }}</h2>
-        <p class="mt-2 text-[13.5px] leading-relaxed text-2">{{ invite.name }}，确认姓名并绑定 Passkey 即可加入。</p>
+        <p class="mt-2 text-[13.5px] leading-relaxed text-2">{{ invite.name }}，确认姓名并绑定 Passkey。</p>
       </div>
 
       <div class="mb-5 overflow-hidden rounded-2xl border" style="border-color: var(--border); background: var(--surface)">

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   UserPlus, Search, RefreshCw, MoreHorizontal, Pencil, KeyRound, ShieldCheck, UserCheck, Ban,
   Copy, Check, Link2, Mail, UsersRound, Loader2, AlertCircle, Clock, RotateCcw, Plus, X, UserCog,
-  CalendarClock, Trash2, Send, CircleCheck, Sparkles, Info, AlertTriangle, Fingerprint,
+  CalendarClock, Trash2, Send, CircleCheck, Sparkles, Info, AlertTriangle,
 } from 'lucide-vue-next'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiMenu from '@/components/ui/UiMenu.vue'
@@ -293,7 +293,7 @@ async function revokeSessions(u: UserDTO) {
       <div>
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Members</div>
         <h1 class="page-title">成员</h1>
-        <p class="page-sub">管理成员、分组与邀请链接。</p>
+        <p class="page-sub">成员、分组与邀请</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn" :disabled="refreshing" @click="refresh"><RefreshCw :size="14" :class="refreshing ? 'animate-spin' : ''" /> 刷新</button>
@@ -348,7 +348,7 @@ async function revokeSessions(u: UserDTO) {
     <!-- Members -->
     <template v-else-if="tab === 'members'">
       <div v-if="!filteredUsers.length" class="card">
-        <EmptyState :icon="UsersRound" title="没有匹配的成员" description="请调整搜索关键词或邀请新成员。">
+        <EmptyState :icon="UsersRound" title="没有匹配的成员">
           <button class="btn btn-primary" @click="openInvite"><UserPlus :size="14" /> 邀请成员</button>
         </EmptyState>
       </div>
@@ -442,7 +442,7 @@ async function revokeSessions(u: UserDTO) {
     <!-- Invites -->
     <template v-else>
       <div v-if="!filteredInvites.length" class="card">
-        <EmptyState :icon="Send" title="还没有邀请记录" description="邀请成员后会显示在这里。">
+        <EmptyState :icon="Send" title="还没有邀请记录">
           <button class="btn btn-primary" @click="openInvite"><UserPlus :size="14" /> 邀请成员</button>
         </EmptyState>
       </div>
@@ -504,7 +504,6 @@ async function revokeSessions(u: UserDTO) {
     <UiModal
       :open="inviteOpen"
       :title="createdInvite ? '邀请链接已生成' : '邀请成员'"
-      :description="createdInvite ? '将链接发送给受邀人。' : '受邀人通过链接绑定 Passkey 完成注册。'"
       size="md"
       :close-on-backdrop="!inviteBusy"
       @update:open="!$event && closeInvite()"
@@ -530,10 +529,6 @@ async function revokeSessions(u: UserDTO) {
           </div>
           <div class="field-hint">链接仅可使用一次。</div>
         </div>
-        <div class="flex items-start gap-2 rounded-xl border px-3.5 py-3 text-[11.5px] leading-relaxed text-2" style="border-color: var(--border); background: var(--surface-2)">
-          <Fingerprint :size="15" class="mt-0.5 shrink-0" style="color: var(--accent-text)" />
-          <span>受邀人打开链接后绑定 Passkey 即可加入。</span>
-        </div>
       </div>
 
       <!-- form state -->
@@ -545,7 +540,6 @@ async function revokeSessions(u: UserDTO) {
           <div>
             <label class="field-label" for="inv-email">邮箱地址 <span style="color: var(--red)">*</span></label>
             <div class="input-group"><Mail :size="15" /><input id="inv-email" v-model="inviteForm.email" class="input" type="email" placeholder="name@example.com" autocomplete="off" /></div>
-            <div class="field-hint">作为登录标识与 Passkey 的账号名。</div>
           </div>
           <div>
             <label class="field-label" for="inv-name">姓名 <span style="color: var(--red)">*</span></label>
@@ -582,7 +576,7 @@ async function revokeSessions(u: UserDTO) {
 
         <div>
           <div class="field-label">加入分组（可多选）</div>
-          <div v-if="!groups.length" class="rounded-xl border border-dashed px-3.5 py-3 text-[12px] text-2" style="border-color: var(--border-strong)">还没有创建分组。你可以先创建分组，或在成员加入后分配。</div>
+          <div v-if="!groups.length" class="rounded-xl border border-dashed px-3.5 py-3 text-[12px] text-2" style="border-color: var(--border-strong)">还没有创建分组。</div>
           <div v-else class="grid gap-2 sm:grid-cols-2">
             <button
               v-for="g in groups"
@@ -602,7 +596,7 @@ async function revokeSessions(u: UserDTO) {
               </span>
             </button>
           </div>
-          <div class="field-hint">受邀人注册后自动加入所选分组。</div>
+          <div class="field-hint">注册后自动加入所选分组。</div>
         </div>
       </form>
 
@@ -626,7 +620,6 @@ async function revokeSessions(u: UserDTO) {
     <UiModal
       :open="editOpen"
       :title="`编辑成员 · ${editTarget?.name || ''}`"
-      description="修改成员信息与分组"
       size="md"
       :close-on-backdrop="!editBusy"
       @update:open="editOpen = $event"

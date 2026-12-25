@@ -138,7 +138,7 @@ function openWorkspace(s: SessionDTO) {
       <div>
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Sessions</div>
         <h1 class="page-title">会话</h1>
-        <p class="page-sub">{{ isAdmin ? '全部会话记录' : '你的会话记录' }}</p>
+        <p class="page-sub">{{ isAdmin ? '全部会话' : '我的会话' }}</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="14" :class="loading ? 'animate-spin' : ''" /> 刷新</button>
@@ -150,22 +150,21 @@ function openWorkspace(s: SessionDTO) {
       <div class="card p-4">
         <div class="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-3"><span class="relative flex h-2 w-2"><span class="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60" style="background: var(--green)" /><span class="relative inline-flex h-2 w-2 rounded-full" style="background: var(--green)" /></span> 活跃会话</div>
         <div class="num mt-2 text-[26px] font-[780] leading-none tracking-[-0.04em]">{{ stats.active }}</div>
-        <div class="mt-1.5 text-[11px] text-3">{{ isAdmin ? '全工作空间实时连接' : '其中我发起的 ' + stats.mine + ' 个' }}</div>
+        <div class="mt-1.5 text-[11px] text-3">{{ isAdmin ? '全工作空间' : '我发起的 ' + stats.mine + ' 个' }}</div>
       </div>
       <div class="card p-4">
         <div class="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-3"><Clock :size="12" /> 已结束会话</div>
         <div class="num mt-2 text-[26px] font-[780] leading-none tracking-[-0.04em]">{{ stats.ended }}</div>
-        <div class="mt-1.5 text-[11px] text-3">最近 200 条记录中</div>
+        <div class="mt-1.5 text-[11px] text-3">最近 200 条</div>
       </div>
       <div class="card p-4">
         <div class="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-3"><Activity :size="12" /> 平均会话时长</div>
         <div class="num mt-2 text-[22px] font-[780] leading-none tracking-[-0.03em]">{{ formatDuration(stats.avg) }}</div>
-        <div class="mt-1.5 text-[11px] text-3">基于已结束会话统计</div>
       </div>
       <div class="card p-4">
         <div class="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-3"><ListFilter :size="12" /> 当前筛选结果</div>
         <div class="num mt-2 text-[26px] font-[780] leading-none tracking-[-0.04em]">{{ filtered.length }}</div>
-        <div class="mt-1.5 text-[11px] text-3">共加载 {{ sessions.length }} 条会话记录</div>
+        <div class="mt-1.5 text-[11px] text-3">共 {{ sessions.length }} 条</div>
       </div>
     </div>
 
@@ -200,7 +199,7 @@ function openWorkspace(s: SessionDTO) {
     </div>
 
     <div v-else-if="!filtered.length" class="card">
-      <EmptyState :icon="Radio" :title="sessions.length ? '没有符合筛选条件的会话' : '还没有会话记录'" :description="sessions.length ? '请调整筛选条件。' : '暂无会话记录。'">
+      <EmptyState :icon="Radio" :title="sessions.length ? '没有符合筛选条件的会话' : '还没有会话记录'">
         <RouterLink to="/app/resources" class="btn btn-primary">浏览资源</RouterLink>
       </EmptyState>
     </div>

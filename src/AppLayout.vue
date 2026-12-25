@@ -186,7 +186,7 @@ watch(collapsed, (v) => {
             <span class="text-[11.5px] font-bold">凭据保险库</span>
             <span class="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold" style="color: var(--green)"><span class="dot" /> 已加密</span>
           </div>
-          <p class="mt-1.5 text-[10.5px] leading-relaxed text-3">AES-256-GCM · 服务端注入，成员不可见</p>
+          <p class="mt-1.5 text-[10.5px] leading-relaxed text-3">AES-256-GCM · 服务端注入</p>
         </div>
 
         <UiMenu :width="210">

@@ -409,7 +409,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
         <div class="rounded-2xl border px-5 py-4 text-center shadow-xl" style="background: var(--surface); border-color: var(--accent)">
           <Upload :size="22" class="mx-auto" style="color: var(--accent-text)" />
           <div class="mt-2 text-[13px] font-bold">释放鼠标即可上传到「{{ currentPath }}」</div>
-          <div class="mt-0.5 text-[11px] text-2">支持一次拖入多个文件，单文件最大 50MB</div>
         </div>
       </div>
 
@@ -539,7 +538,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
     </div>
 
     <!-- Preview modal -->
-    <UiModal :open="previewOpen" :title="previewName" :description="`${formatBytes(previewSize)} · 通过跳板服务器代理读取，不暴露直链`" size="lg" @update:open="!$event && closePreview()">
+    <UiModal :open="previewOpen" :title="previewName" :description="formatBytes(previewSize)" size="lg" @update:open="!$event && closePreview()">
       <div v-if="previewKind === 'loading'" class="flex items-center justify-center gap-2 rounded-xl border py-14 text-[12.5px] text-2" style="border-color: var(--border); background: var(--surface-2)">
         <Loader2 :size="16" class="animate-spin" /> 正在读取文件内容…
       </div>
@@ -552,7 +551,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
       <div v-else class="rounded-xl border px-4 py-10 text-center" style="border-color: var(--border); background: var(--surface-2)">
         <File :size="24" class="mx-auto text-3" />
         <div class="mt-2.5 text-[13px] font-bold">该文件类型不支持在线预览</div>
-        <p class="mx-auto mt-1 max-w-[320px] text-[12px] leading-relaxed text-2">{{ previewError || '你可以将文件下载到本地后使用对应程序打开。' }}</p>
+        <p class="mx-auto mt-1 max-w-[320px] text-[12px] leading-relaxed text-2">{{ previewError || '请下载到本地打开。' }}</p>
       </div>
       <template #footer>
         <button class="btn" @click="closePreview">关闭</button>
@@ -566,7 +565,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
     <UiModal
       :open="!!promptMode"
       :title="promptMode === 'mkdir' ? '新建目录' : '重命名'"
-      :description="promptMode === 'mkdir' ? `在当前目录 ${currentPath} 下创建子目录` : '在同一目录下重命名'"
+      :description="promptMode === 'mkdir' ? `在当前目录 ${currentPath} 下创建子目录` : undefined"
       size="sm"
       :close-on-backdrop="!promptBusy"
       @update:open="!$event && (promptMode = null)"

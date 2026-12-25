@@ -187,7 +187,6 @@ void FolderOpen
             <span class="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5" style="background: var(--accent-soft); color: var(--accent-text)">
               <span class="dot" /> 当前活跃 {{ data.sessions.active }}
             </span>
-            <span>图形 / 终端 / 文件 / SQL</span>
           </div>
         </div>
 
@@ -227,7 +226,7 @@ void FolderOpen
               <span class="num text-[32px] font-[780] leading-none tracking-[-0.04em]">受限</span>
               <span class="text-[12px] font-semibold text-3">成员视图</span>
             </div>
-            <div class="mt-3.5 text-[11.5px] leading-relaxed text-2">成员目录与 Passkey 统计仅管理员可见。</div>
+            <div class="mt-3.5 text-[11.5px] leading-relaxed text-2">仅管理员可见</div>
           </template>
         </div>
       </section>
@@ -238,7 +237,7 @@ void FolderOpen
           <div class="section-head">
             <div>
               <div class="panel-title flex items-center gap-2"><TrendingUp :size="15" style="color: var(--accent-text)" /> 会话趋势</div>
-              <div class="mt-0.5 text-[11.5px] text-3">最近 7 天按会话类型统计，悬停查看当日明细</div>
+              <div class="mt-0.5 text-[11.5px] text-3">近 7 天按类型统计</div>
             </div>
             <div class="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-2">
               <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-[2px]" style="background: var(--violet)" /> 图形</span>
@@ -314,7 +313,6 @@ void FolderOpen
                 <span class="relative flex h-2 w-2"><span class="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60" style="background: var(--green)" /><span class="relative inline-flex h-2 w-2 rounded-full" style="background: var(--green)" /></span>
                 活跃会话
               </div>
-              <div class="mt-0.5 text-[11.5px] text-3">{{ isAdmin ? '全工作空间实时连接' : '我当前的实时连接' }}</div>
             </div>
             <RouterLink to="/app/sessions" class="inline-flex items-center gap-1 text-[11.5px] font-semibold" style="color: var(--accent-text)">全部 <ArrowRight :size="12" /></RouterLink>
           </div>
@@ -322,7 +320,6 @@ void FolderOpen
           <div v-if="!data.activeSessions.length" class="flex flex-1 flex-col items-center justify-center py-8 text-center">
             <div class="flex h-11 w-11 items-center justify-center rounded-2xl" style="background: var(--surface-2); color: var(--text-3)"><Radio :size="19" /></div>
             <div class="mt-3 text-[13px] font-bold">当前没有活跃会话</div>
-            <p class="mt-1 text-[11.5px] text-2">打开会话后会显示在这里。</p>
           </div>
 
           <div v-else class="mt-1 grid flex-1 content-start gap-1">
@@ -357,7 +354,7 @@ void FolderOpen
           <div class="section-head">
             <div>
               <div class="panel-title">资源类型分布</div>
-              <div class="mt-0.5 text-[11.5px] text-3">你当前可访问的 {{ data.resources.accessible }} 项资源</div>
+              <div class="mt-0.5 text-[11.5px] text-3">可访问 {{ data.resources.accessible }} 项</div>
             </div>
             <Boxes :size="16" class="text-3" />
           </div>
@@ -397,7 +394,6 @@ void FolderOpen
           <div class="section-head">
             <div>
               <div class="panel-title">最近资源</div>
-              <div class="mt-0.5 text-[11.5px] text-3">按更新时间排序的快速入口</div>
             </div>
             <RouterLink to="/app/resources" class="inline-flex items-center gap-1 text-[11.5px] font-semibold" style="color: var(--accent-text)">全部 <ArrowRight :size="12" /></RouterLink>
           </div>
@@ -430,7 +426,7 @@ void FolderOpen
           <div class="section-head">
             <div>
               <div class="panel-title flex items-center gap-2"><ScrollText :size="15" class="text-3" /> 最近活动</div>
-              <div class="mt-0.5 text-[11.5px] text-3">{{ isAdmin ? '全工作空间审计动态' : '我的最近操作' }}</div>
+              <div class="mt-0.5 text-[11.5px] text-3">{{ isAdmin ? '全工作空间' : '我的操作' }}</div>
             </div>
             <RouterLink v-if="isAdmin" to="/app/audit" class="inline-flex items-center gap-1 text-[11.5px] font-semibold" style="color: var(--accent-text)">日志 <ArrowRight :size="12" /></RouterLink>
           </div>

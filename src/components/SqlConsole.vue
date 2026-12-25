@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="shrink-0 border-t px-3 py-2 text-[10.5px] text-3" style="border-color: var(--border)">
-          <div class="flex items-center gap-1.5"><Sparkles :size="11" /> 点击表名展开 · 列名插入编辑器</div>
+          <div class="flex items-center gap-1.5"><Sparkles :size="11" /> 点击表名展开 · 列名可插入</div>
         </div>
       </aside>
 
@@ -454,9 +454,6 @@ onBeforeUnmount(() => {
             <div v-if="!hasRun" class="flex h-full flex-col items-center justify-center px-6 py-8 text-center">
               <div class="flex h-12 w-12 items-center justify-center rounded-2xl" style="background: var(--amber-soft); color: var(--amber)"><Database :size="22" /></div>
               <div class="mt-3.5 text-[14px] font-bold">输入 SQL 并运行查询</div>
-              <p class="mt-1.5 max-w-[420px] text-[12px] leading-relaxed text-2">
-                由跳板后端代理执行，按 <span class="kbd">Ctrl</span> + <span class="kbd">Enter</span> 运行。
-              </p>
               <div class="mt-4 flex flex-wrap justify-center gap-2">
                 <button v-for="ex in examples" :key="ex.label" class="btn btn-sm" @click="replaceQuery(ex.sql); runQuery()">
                   <Play :size="11" /> {{ ex.label }}
@@ -501,7 +498,7 @@ onBeforeUnmount(() => {
             <!-- table -->
             <template v-else-if="currentResult">
               <div v-if="currentResult.rowCount === 0" class="px-4 pb-2 pt-4 text-[12px] text-2">
-                <span class="inline-flex items-center gap-1.5 rounded-lg px-3 py-2" style="background: var(--surface); border: 1px solid var(--border)"><CircleAlert :size="13" /> 查询成功，但返回了 0 行。</span>
+                <span class="inline-flex items-center gap-1.5 rounded-lg px-3 py-2" style="background: var(--surface); border: 1px solid var(--border)"><CircleAlert :size="13" /> 查询成功，返回 0 行</span>
               </div>
               <div class="p-3.5">
                 <div class="table-wrap border" style="border-color: var(--border); background: var(--surface)">
@@ -527,7 +524,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-3">
                   <span>共 {{ currentResult.rowCount }} 行{{ currentResult.rowCount >= 1000 ? '（最多返回 1000 行）' : '' }}</span>
-                  <span>总耗时 {{ totalMs }}ms · 数据库 {{ selectedDb || schema?.database || 'default' }} · 结果由跳板服务器代理返回</span>
+                  <span>总耗时 {{ totalMs }}ms · 数据库 {{ selectedDb || schema?.database || 'default' }}</span>
                 </div>
               </div>
             </template>

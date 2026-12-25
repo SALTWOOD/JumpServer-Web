@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ShieldCheck, Search, RefreshCw, Boxes, UsersRound, UserRound, Lock, ArrowRight, AlertTriangle,
-  Layers, CircleDot, ShieldAlert, KeyRound, Info, ChevronRight,
+  Layers, CircleDot, ShieldAlert, KeyRound, ChevronRight,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { toastError } from '@/lib/toast'
@@ -98,7 +98,7 @@ function recentGrants(): GrantDTO[] {
       <div>
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Access Control</div>
         <h1 class="page-title">访问控制</h1>
-        <p class="page-sub">按成员或分组授权资源通道；权限为直接授权与分组授权的并集。</p>
+        <p class="page-sub">按成员或分组授权资源通道，取并集生效。</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn" :disabled="loading" @click="load"><RefreshCw :size="14" :class="loading ? 'animate-spin' : ''" /> 刷新</button>
@@ -111,28 +111,28 @@ function recentGrants(): GrantDTO[] {
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--accent-soft); color: var(--accent-text)"><ShieldCheck :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ stats.covered }} <span class="text-[13px] font-semibold text-3">/ {{ stats.resources }}</span></div>
-          <div class="mt-1 truncate text-[11.5px] text-2">已开放授权的资源</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">已授权资源</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--violet-soft); color: var(--violet)"><UsersRound :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ stats.groupGrants }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">分组授权条目</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">分组授权</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--blue-soft); color: var(--blue)"><UserRound :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ stats.userGrants }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">成员直接授权条目</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">直接授权</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" :style="stats.uncovered ? { background: 'var(--amber-soft)', color: 'var(--amber)' } : { background: 'var(--green-soft)', color: 'var(--green)' }"><Lock :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ stats.uncovered }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">仅管理员可访问的资源</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">仅管理员可访问</div>
         </div>
       </div>
     </div>
@@ -187,9 +187,6 @@ function recentGrants(): GrantDTO[] {
             <ChevronRight v-if="selectedId === r.id" :size="14" style="color: var(--accent-text)" />
           </button>
         </div>
-        <div class="border-t px-3.5 py-3 text-[10.5px] leading-relaxed text-3" style="border-color: var(--border); background: var(--surface-2)">
-          <span class="inline-flex items-start gap-1.5"><Info :size="12" class="mt-0.5 shrink-0" /> 授权可细化到单个会话通道。</span>
-        </div>
       </aside>
 
       <!-- right detail -->
@@ -221,7 +218,6 @@ function recentGrants(): GrantDTO[] {
           <div class="section-head">
             <div>
               <div class="panel-title flex items-center gap-2"><KeyRound :size="15" class="text-3" /> 最近授权动态</div>
-              <div class="mt-0.5 text-[11.5px] text-3">全工作空间最新的 5 条授权记录</div>
             </div>
           </div>
           <div v-if="!grants.length" class="py-6 text-center text-[12.5px] text-2">还没有任何授权记录</div>

@@ -170,7 +170,7 @@ function clearFilters() {
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Resource Catalog</div>
         <h1 class="page-title">资源</h1>
         <p class="page-sub">
-          {{ isAdmin ? '管理服务器、存储池、数据库与会话通道' : '已授权给你的资源' }}
+          {{ isAdmin ? '服务器、存储池、数据库与网站' : '已授权资源' }}
         </p>
       </div>
       <div class="flex items-center gap-2">
@@ -222,7 +222,6 @@ function clearFilters() {
       v-else-if="!filtered.length"
       :icon="Boxes"
       :title="visible.length ? '没有符合筛选条件的资源' : isAdmin ? '还没有任何资源' : '还没有可访问的资源'"
-      :description="visible.length ? '请调整筛选条件。' : isAdmin ? '创建第一项资源。' : '请联系管理员授权。'"
     >
       <button v-if="visible.length" class="btn" @click="clearFilters"><X :size="14" /> 清空筛选</button>
       <button v-else-if="isAdmin" class="btn btn-primary" @click="openCreate"><Plus :size="15" /> 新建资源</button>
@@ -330,10 +329,10 @@ function clearFilters() {
           </div>
         </div>
         <ul class="mt-3 grid gap-1.5 pl-1 text-[12.2px] leading-relaxed text-2">
-          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 保险库中托管的全部会话凭据（密码与私钥）</li>
-          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 该资源的成员与分组授权记录</li>
-          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 配置与连接信息，以及进行中的活跃会话</li>
-          <li v-if="deleting.isDemo" class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 演示文件系统中的示例文件</li>
+          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 托管凭据（密码与私钥）</li>
+          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 成员与分组授权</li>
+          <li class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 连接配置与活跃会话</li>
+          <li v-if="deleting.isDemo" class="flex items-start gap-2"><span class="mt-1.5 h-1 w-1 shrink-0 rounded-full" style="background: var(--text-3)" /> 演示沙箱文件</li>
         </ul>
       </template>
       <template #footer>

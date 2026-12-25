@@ -36,17 +36,17 @@ function close() {
 
 const pages = computed(() => {
   const list = [
-    { title: '工作台', subtitle: '概览、趋势与最近活动', path: '/app', icon: LayoutDashboard, kw: 'dashboard home 首页 概览' },
-    { title: '资源', subtitle: '服务器与 RustDesk / SSH / SFTP 会话', path: '/app/resources', icon: Boxes, kw: 'resources 服务器 rustdesk ssh sftp' },
-    { title: '会话', subtitle: '活跃会话与会话历史', path: '/app/sessions', icon: Radio, kw: 'sessions 活跃 历史' },
+    { title: '工作台', subtitle: '概览与最近活动', path: '/app', icon: LayoutDashboard, kw: 'dashboard home 首页 概览' },
+    { title: '资源', subtitle: '服务器、存储池、数据库与网站', path: '/app/resources', icon: Boxes, kw: 'resources 服务器 rustdesk ssh sftp 存储 数据库 网站' },
+    { title: '会话', subtitle: '活跃与会话历史', path: '/app/sessions', icon: Radio, kw: 'sessions 活跃 历史' },
   ]
   if (authState.user?.role === 'admin') {
     list.push(
-      { title: '访问控制', subtitle: '按资源为成员与分组开放会话权限', path: '/app/access', icon: ShieldCheck, kw: 'access 权限 授权 分组' },
-      { title: '成员', subtitle: '成员、角色、邀请与 Passkey', path: '/app/members', icon: Users, kw: 'members users 用户 邀请' },
-      { title: '分组', subtitle: '成员分组与资源授权范围', path: '/app/groups', icon: UsersRound, kw: 'groups 团队' },
-      { title: '审计日志', subtitle: '登录、授权、会话与保险库操作记录', path: '/app/audit', icon: ScrollText, kw: 'audit logs 日志 审计' },
-      { title: '系统设置', subtitle: '工作空间与桌面会话网关', path: '/app/settings', icon: Settings, kw: 'settings 设置 网关' },
+      { title: '访问控制', subtitle: '成员与分组授权', path: '/app/access', icon: ShieldCheck, kw: 'access 权限 授权 分组' },
+      { title: '成员', subtitle: '账号、角色与邀请', path: '/app/members', icon: Users, kw: 'members users 用户 邀请' },
+      { title: '分组', subtitle: '成员分组', path: '/app/groups', icon: UsersRound, kw: 'groups 团队' },
+      { title: '审计日志', subtitle: '操作记录', path: '/app/audit', icon: ScrollText, kw: 'audit logs 日志 审计' },
+      { title: '系统设置', subtitle: '工作空间与运行状态', path: '/app/settings', icon: Settings, kw: 'settings 设置 网关' },
     )
   }
   return list
@@ -59,7 +59,6 @@ const actions = computed<Item[]>(() => {
       id: 'act-new',
       group: '快捷操作',
       title: '新建资源',
-      subtitle: '添加一台服务器，按需启用 RustDesk / SSH / SFTP 通道',
       icon: Plus,
       run: () => router.push({ path: '/app/resources', query: { new: '1' } }),
     })
@@ -68,7 +67,6 @@ const actions = computed<Item[]>(() => {
     id: 'act-theme',
     group: '快捷操作',
     title: '切换浅色 / 深色主题',
-    subtitle: '立即切换控制台外观',
     icon: SunMoon,
     run: () => toggleTheme(),
   })
@@ -76,7 +74,7 @@ const actions = computed<Item[]>(() => {
     id: 'act-security',
     group: '快捷操作',
     title: '安全设置 · Passkey',
-    subtitle: '查看、添加或移除你的 Passkey',
+    subtitle: '管理 Passkey',
     icon: KeyRound,
     run: () => emit('security'),
   })
@@ -91,7 +89,7 @@ const groups = computed(() => {
     .filter((p) => match(p.title, p.subtitle, p.kw))
     .map((p) => ({ id: p.path, group: '页面', title: p.title, subtitle: p.subtitle, icon: p.icon, run: () => router.push(p.path) }))
   const actionItems = actions.value.filter((a) => match(a.title, a.subtitle))
-  if (actionItems.length) out.push({ label: query.value.trim() ? '快捷操作' : '快捷操作', items: actionItems })
+  if (actionItems.length) out.push({ label: '快捷操作', items: actionItems })
   if (pageItems.length) out.push({ label: '页面', items: pageItems })
   const resItems: Item[] = resources.value
     .filter((r) => r.access.channels.length > 0)
@@ -231,7 +229,7 @@ function indexOf(item: Item): number {
             </template>
             <div v-else class="px-4 py-10 text-center">
               <div class="text-[13.5px] font-semibold">没有找到匹配结果</div>
-              <div class="mt-1 text-[12px] text-2">试试搜索资源名称、协议或页面名称</div>
+              <div class="mt-1 text-[12px] text-2">试试搜索资源、页面或操作</div>
             </div>
           </div>
           <div class="flex items-center justify-between border-t px-4 py-2.5 text-[11px] text-3" style="border-color: var(--border); background: var(--surface-2)">

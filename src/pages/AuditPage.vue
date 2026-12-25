@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ScrollText, Search, RefreshCw, Download, ChevronLeft, ChevronRight, AlertTriangle,
-  ShieldAlert, CheckCircle2, XCircle, UserRound, Info, Filter, Clock3, RotateCw,
+  ShieldAlert, CheckCircle2, XCircle, UserRound, Filter, RotateCw,
 } from 'lucide-vue-next'
 import { api, triggerBlobDownload } from '@/lib/api'
 import { toastError } from '@/lib/toast'
@@ -183,7 +183,7 @@ function exportCsv() {
       <div>
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Audit Trail</div>
         <h1 class="page-title">审计日志</h1>
-        <p class="page-sub">登录、资源、授权、会话与凭据操作记录，只追加不修改。</p>
+        <p class="page-sub">操作记录 · 只追加不修改</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn" :disabled="!items.length" title="导出当前页记录为 CSV" @click="exportCsv"><Download :size="14" /> 导出本页</button>
@@ -197,28 +197,28 @@ function exportCsv() {
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--accent-soft); color: var(--accent-text)"><ScrollText :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ total }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">匹配筛选条件的日志</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">匹配日志</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--green-soft); color: var(--green)"><CheckCircle2 :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ pageStats.success }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">本页成功操作</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">本页成功</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--red-soft); color: var(--red)"><XCircle :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ pageStats.failed }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">本页失败操作</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">本页失败</div>
         </div>
       </div>
       <div class="card flex items-center gap-3 p-4">
         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style="background: var(--amber-soft); color: var(--amber)"><ShieldAlert :size="18" /></span>
         <div class="min-w-0">
           <div class="num text-[22px] font-[780] leading-none">{{ pageStats.denied }}</div>
-          <div class="mt-1 truncate text-[11.5px] text-2">本页越权访问拦截</div>
+          <div class="mt-1 truncate text-[11.5px] text-2">本页越权拦截</div>
         </div>
       </div>
     </div>
@@ -257,7 +257,6 @@ function exportCsv() {
           </select>
         </div>
         <button v-if="hasFilters" class="btn btn-ghost btn-sm" @click="resetFilters"><RotateCw :size="12" /> 清除筛选</button>
-        <span class="ml-auto hidden items-center gap-1.5 text-[11px] text-3 sm:inline-flex"><Clock3 :size="12" /> 实时查询 · 最新记录优先</span>
       </div>
     </div>
 
@@ -278,7 +277,6 @@ function exportCsv() {
       <EmptyState
         :icon="ScrollText"
         :title="hasFilters || total ? '没有符合筛选条件的日志' : '还没有审计记录'"
-        :description="hasFilters ? '请调整筛选条件。' : '暂无审计记录。'"
       >
         <button v-if="hasFilters" class="btn btn-primary" @click="resetFilters"><RotateCw :size="14" /> 清除筛选条件</button>
         <button v-else class="btn btn-primary" @click="load()"><RefreshCw :size="14" /> 刷新</button>
@@ -368,11 +366,6 @@ function exportCsv() {
           </button>
         </div>
       </div>
-    </div>
-
-    <div class="mt-3 flex items-start gap-1.5 text-[10.5px] leading-relaxed text-3">
-      <Info :size="12" class="mt-0.5 shrink-0" />
-      <span>导出 CSV 仅包含当前页数据。</span>
     </div>
   </div>
 </template>

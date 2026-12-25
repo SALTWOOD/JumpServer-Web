@@ -176,7 +176,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
     rows.push({ label: '入口地址', value: w.url?.startsWith('demo://') ? `演示站点 · ${w.demoSlug || w.url.replace('demo://', '')}` : w.url || '未配置', mono: true })
     rows.push({ label: '可用域白名单', value: (w.allowedHosts || []).join('、') || '未配置（拒绝全部）', mono: true })
     rows.push({ label: 'Basic 认证', value: r.secretSlots.some((s) => s.slot === 'website') ? '已托管（不展示凭据）' : '未配置' })
-    rows.push({ label: '访问方式', value: '经 Jump 后端代理，Cookie 与 LocalStorage 托管在服务端，默认拒绝白名单外的域名' })
+    rows.push({ label: '访问方式', value: '后端代理 · Cookie / LocalStorage 存于服务端 · 白名单外拒绝' })
     return rows
   }
   if (r.type === 'database') {
@@ -185,7 +185,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
     rows.push({ label: '连接地址', value: `${db.username || ''}@${db.host || ''}:${db.port || 3306}`, mono: true })
     if (db.database) rows.push({ label: '默认库', value: db.database, mono: true })
     rows.push({ label: 'SSL', value: db.ssl ? '已启用' : '未启用' })
-    rows.push({ label: '访问方式', value: '由跳板后端代理连接，支持可视化编辑与 SQL 命令行' })
+    rows.push({ label: '访问方式', value: '后端代理 · 可视化编辑与 SQL 命令行' })
     return rows
   }
   if (r.type === 'storage') {
@@ -199,7 +199,7 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
       rows.push({ label: '根路径', value: st.basePath || '/', mono: true })
       if (st.username) rows.push({ label: '登录用户名', value: st.username, mono: true })
     }
-    rows.push({ label: '访问方式', value: '由跳板后端代理访问，凭据不出后端' })
+    rows.push({ label: '访问方式', value: '后端代理访问' })
     return rows
   }
   if (c.address) rows.push({ label: '主机地址', value: c.address, mono: true })
@@ -209,14 +209,14 @@ const configRows = computed<{ label: string; value: string; mono?: boolean }[]>(
     const x = c.desktop.rustdesk
     if (x.mode === 'direct') {
       rows.push({ label: '图形会话', value: `RustDesk · 直连 ${x.directHost || '未填写'}:${x.directPort || 21118}${x.id ? ` · ID ${x.id}` : ''}`, mono: true })
-      rows.push({ label: '桥接方式', value: 'Jump 后端直接连接主机直连端口（明文 TCP，无 rendezvous / 中继 / 流加密）' })
+      rows.push({ label: '桥接方式', value: '后端直连主机端口（明文 TCP，无中继与加密）' })
     } else {
       rows.push({ label: '图形会话', value: `RustDesk · ID ${x.id || '未配置'} · ${x.mode === 'self' ? '自建服务器' : '官方公共服务器'}`, mono: true })
       if (x.mode === 'self') {
         rows.push({ label: 'hbbs / 中继', value: `${x.server || '未填写'}${x.relay ? ` · ${x.relay}` : ' · 使用服务器返回的中继'}`, mono: true })
         rows.push({ label: 'Public Key', value: maskKey(x.publicKey), mono: true })
       }
-      rows.push({ label: '桥接方式', value: 'Jump 后端完成 rendezvous / relay / 加密握手与视频流转译' })
+      rows.push({ label: '桥接方式', value: '后端完成 rendezvous / relay / 握手与视频转译' })
     }
   }
   const s = c.shell
@@ -378,7 +378,6 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
               <div class="section-head">
                 <div>
                   <div class="panel-title flex items-center gap-2"><Server :size="15" style="color: var(--accent-text)" /> 连接配置</div>
-                  <div class="mt-0.5 text-[11.5px] text-3">仅管理员可见</div>
                 </div>
                 <button class="btn btn-ghost btn-sm" @click="formOpen = true"><Pencil :size="12" /> 编辑</button>
               </div>
@@ -398,7 +397,6 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
               <div class="section-head">
                 <div>
                   <div class="panel-title flex items-center gap-2"><KeyRound :size="15" style="color: var(--accent-text)" /> 托管凭据</div>
-                  <div class="mt-0.5 text-[11.5px] text-3">AES-256-GCM 加密存储</div>
                 </div>
                 <span class="badge badge-lime"><Lock :size="11" /> 不可读取明文</span>
               </div>
@@ -413,7 +411,7 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
                       <span class="text-[12.8px] font-bold">{{ slotLabels[slot.slot] || slot.slot }}</span>
                       <span class="badge" style="height: 18px; font-size: 9.5px">{{ kindLabels[slot.kind || ''] || slot.kind || '凭据' }}</span>
                     </div>
-                    <div class="mt-0.5 text-[11px] text-3">轮换于 {{ formatDateTime(slot.updatedAt) }} · 仅跳板服务进程可解密</div>
+                    <div class="mt-0.5 text-[11px] text-3">轮换于 {{ formatDateTime(slot.updatedAt) }}</div>
                   </div>
                   <ShieldCheck :size="16" class="shrink-0" style="color: var(--green)" />
                 </div>
@@ -432,7 +430,6 @@ const totalChannels = computed(() => resource.value?.sessions.length || 0)
           <div class="section-head">
             <div>
               <div class="panel-title">最近活动</div>
-              <div class="mt-0.5 text-[11.5px] text-3">最新记录</div>
             </div>
             <RouterLink v-if="isAdmin" to="/app/audit" class="text-[11.5px] font-semibold" style="color: var(--accent-text)">查看全部审计 →</RouterLink>
           </div>

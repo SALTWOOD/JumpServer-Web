@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Fingerprint, Monitor, Terminal, FolderOpen } from 'lucide-vue-next'
+import { Fingerprint, Monitor, Terminal, FolderOpen, Database } from 'lucide-vue-next'
 import BrandMark from './BrandMark.vue'
 import { computed } from 'vue'
 import { metaState } from '@/lib/meta'
@@ -7,10 +7,11 @@ import { metaState } from '@/lib/meta'
 const rpDisplay = computed(() => metaState.data?.rpID || (typeof window !== 'undefined' ? window.location.hostname : 'localhost'))
 
 const channels = [
-  { icon: Monitor, label: 'RustDesk 图形会话' },
-  { icon: Terminal, label: 'SSH / RustDesk 终端' },
-  { icon: FolderOpen, label: 'SFTP / RustDesk 文件' },
-  { icon: Fingerprint, label: 'Passkey 无密码登录' },
+  { icon: Monitor, label: '图形会话' },
+  { icon: Terminal, label: '终端' },
+  { icon: FolderOpen, label: '文件传输' },
+  { icon: Database, label: '数据库与网站代理' },
+  { icon: Fingerprint, label: 'Passkey 登录' },
 ]
 </script>
 
@@ -35,7 +36,7 @@ const channels = [
             浏览器直达主机，<br /><span style="color: var(--accent-text)">凭据不出后端。</span>
           </h1>
           <p class="mt-4 text-[13.5px] leading-relaxed text-2">
-            RustDesk、SSH、SFTP 会话由 Jump 桥接，成员无需安装客户端。
+            会话由 Jump 桥接，成员无需安装客户端。
           </p>
 
           <div class="mt-8 grid gap-2">

@@ -331,7 +331,7 @@ function refresh() {
     <UiModal
       :open="formOpen"
       :title="(formMode === 'add' ? '新增行 · ' : '编辑行 · ') + table"
-      :description="formMode === 'add' ? '留空的字段将写入 NULL 或使用默认值' : `主键 ${primaryKey.join(', ')} 只读`"
+      :description="formMode === 'add' ? '留空写入 NULL 或默认值' : `主键 ${primaryKey.join(', ')} 只读`"
       size="lg"
       :close-on-backdrop="!saving"
       @update:open="!$event && (formOpen = false)"

@@ -75,7 +75,7 @@ async function demoLogin(role: 'admin' | 'member') {
     <div class="mb-7">
       <div class="eyebrow mb-3 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Passkey</div>
       <h2 class="text-[28px] font-[780] leading-tight tracking-[-0.035em]">登录 {{ meta?.workspaceName || 'Jump' }}</h2>
-      <p class="mt-2 text-[13.5px] leading-relaxed text-2">使用本机 Windows Hello、Touch ID 或安全密钥验证身份。</p>
+      <p class="mt-2 text-[13.5px] leading-relaxed text-2">使用 Windows Hello、Touch ID 或安全密钥验证。</p>
     </div>
 
     <button class="btn btn-primary btn-lg group w-full !justify-between !px-4" :disabled="!!busy" @click="loginWithPasskey">
@@ -117,7 +117,7 @@ async function demoLogin(role: 'admin' | 'member') {
     </div>
 
     <p class="mt-8 text-center text-[12px] leading-relaxed text-3">
-      首次使用？<span style="color: var(--text-2)">打开管理员发送的邀请链接即可绑定 Passkey。</span>
+      首次使用？<span style="color: var(--text-2)">打开邀请链接绑定 Passkey。</span>
     </p>
 
     <p v-if="meta && !meta.secure" class="mt-4 text-center text-[11.5px] leading-relaxed text-3">

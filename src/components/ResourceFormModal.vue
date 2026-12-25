@@ -621,7 +621,6 @@ function close() {
     :open="open"
     size="xl"
     :title="isEdit ? `编辑资源 · ${resource?.name || ''}` : state.type === 'website' ? '新建网站' : state.type === 'database' ? '新建数据库' : state.type === 'storage' ? '新建存储池' : '新建服务器资源'"
-    :description="isEdit ? '凭据留空保持不变' : state.type === 'website' ? '内网站点代理 · 默认白名单' : state.type === 'database' ? 'MySQL 数据库' : state.type === 'storage' ? 'S3 / WebDAV 二选一' : '按需启用会话方式'"
     :close-on-backdrop="!saving"
     @update:open="(v) => { if (!v) close() }"
   >
@@ -671,13 +670,12 @@ function close() {
           </div>
           <div>
             <label class="field-label" for="rf-addr">主机地址 / 备注地址</label>
-            <input id="rf-addr" v-model="state.address" class="input mono" placeholder="10.24.8.11（仅记录用，成员不可见）" autocomplete="off" />
+            <input id="rf-addr" v-model="state.address" class="input mono" placeholder="10.24.8.11" autocomplete="off" />
           </div>
         </div>
         <div>
           <label class="field-label" for="rf-mac">MAC 地址（用于远程 WOL 唤醒）</label>
           <input id="rf-mac" v-model="state.mac" class="input mono" placeholder="AA:BB:CC:DD:EE:FF" maxlength="23" autocomplete="off" spellcheck="false" />
-          <div class="field-hint">配置后可在资源详情页发送 WOL 魔术包唤醒主机。</div>
         </div>
         </template>
       </section>
@@ -769,7 +767,7 @@ function close() {
           <div>
             <label class="field-label" for="web-hosts">可用域白名单</label>
             <textarea id="web-hosts" v-model="state.website.allowedHosts" class="textarea mono !text-[12px]" rows="3" placeholder="*.corp.internal&#10;10.24.0.10" spellcheck="false" />
-            <div class="field-hint">每行一个主机名，支持 *.suffix 通配；入口域名必须在列表内，未列出的域名一律拒绝（含重定向与子资源）。</div>
+            <div class="field-hint">每行一个主机名，支持 *.suffix 通配；入口域名也须在列表内，其余域名一律拒绝。</div>
           </div>
           <div class="form-grid">
             <div>
@@ -903,7 +901,6 @@ function close() {
             <label class="field-label" for="rd-pass">RustDesk 访问密码</label>
             <SecretField v-model="state.desktop.password" :placeholder="secretPlaceholder('desktop', '目标主机 RustDesk 访问密码')" allow-generate />
             <div class="field-hint flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>仅在后端建立会话时解密使用。</span>
               <span v-if="configured('desktop')" class="inline-flex items-center gap-1 font-semibold" style="color: var(--green)"><LockKeyhole :size="11" /> {{ slotConfiguredLabel('desktop') }}</span>
             </div>
           </div>
@@ -1074,7 +1071,6 @@ function close() {
             <div>
               <label class="field-label" for="fs-root">根目录限制</label>
               <input id="fs-root" v-model="state.files.rootPath" class="input mono" placeholder="/srv（留空为 /）" autocomplete="off" spellcheck="false" />
-              <div class="field-hint">限制成员可访问的目录范围。</div>
             </div>
             <div class="row-between">
               <span class="field-label !mb-0">认证方式</span>
@@ -1104,7 +1100,6 @@ function close() {
             <div>
               <label class="field-label" for="fs-rd-root">远端根目录（可选）</label>
               <input id="fs-rd-root" v-model="state.files.rootPath" class="input mono" placeholder="默认 /，如 /data 或 C:/Users" autocomplete="off" spellcheck="false" />
-              <div class="field-hint">限制成员可访问的目录范围。</div>
             </div>
             <details class="rounded-xl border px-3.5 py-2.5" style="border-color: var(--border); background: var(--surface)">
               <summary class="cursor-pointer select-none text-[12px] font-semibold text-2">自定义连接信息（可选）</summary>
