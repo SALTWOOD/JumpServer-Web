@@ -1,3 +1,4 @@
+import { requireFingerprint } from '../services/ssh-host.js'
 import net from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { all, get, nowIso, run, tx } from '../lib/db.js'
@@ -181,6 +182,7 @@ function normalizeServer(input: any): ServerConfig {
       if (host.includes(' ') || /[^A-Za-z0-9._\-:\[\]]/.test(host)) throw badRequest('SSH 主机地址格式无效')
       const shell: ShellConfig = {
         protocol: 'ssh',
+        hostFingerprint: requireFingerprint(sRaw.hostFingerprint),
         host,
         port: portNum(sRaw.port, 22),
         username,
@@ -208,6 +210,7 @@ function normalizeServer(input: any): ServerConfig {
       if (host.includes(' ') || /[^A-Za-z0-9._\-:\[\]]/.test(host)) throw badRequest('SFTP 主机地址格式无效')
       const files: FilesConfig = {
         protocol: 'sftp',
+        hostFingerprint: requireFingerprint(fRaw.hostFingerprint),
         host,
         port: portNum(fRaw.port, 22),
         username,

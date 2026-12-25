@@ -66,6 +66,7 @@ export interface DesktopConfig {
 
 export interface ShellConfig {
   protocol: 'ssh' | 'rustdesk'
+  hostFingerprint?: string
   host?: string
   port?: number
   username?: string
@@ -76,6 +77,7 @@ export interface ShellConfig {
 
 export interface FilesConfig {
   protocol: 'sftp' | 'rustdesk'
+  hostFingerprint?: string
   host?: string
   port?: number
   username?: string

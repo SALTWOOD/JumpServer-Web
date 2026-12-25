@@ -70,6 +70,7 @@ interface FormState {
   shell: {
     enabled: boolean
     protocol: 'ssh' | 'rustdesk'
+    hostFingerprint: string
     host: string
     port: string
     username: string
@@ -84,6 +85,7 @@ interface FormState {
   files: {
     enabled: boolean
     protocol: 'sftp' | 'rustdesk'
+    hostFingerprint: string
     host: string
     port: string
     username: string
@@ -117,6 +119,7 @@ function emptyState(): FormState {
     shell: {
       enabled: false,
       protocol: 'ssh',
+      hostFingerprint: '',
       host: '',
       port: '22',
       username: '',
@@ -131,6 +134,7 @@ function emptyState(): FormState {
     files: {
       enabled: false,
       protocol: 'sftp',
+      hostFingerprint: '',
       host: '',
       port: '22',
       username: '',
@@ -216,6 +220,7 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   }
   if (cfg.shell) {
     s.shell.enabled = true
+    s.shell.hostFingerprint = cfg.shell.hostFingerprint || ''
     s.shell.protocol = cfg.shell.protocol === 'rustdesk' ? 'rustdesk' : 'ssh'
     s.shell.host = cfg.shell.host || ''
     s.shell.port = String(cfg.shell.port || 22)
@@ -226,6 +231,7 @@ function loadFromResource(r: ResourceDTO | null | undefined): FormState {
   }
   if (cfg.files) {
     s.files.enabled = true
+    s.files.hostFingerprint = cfg.files.hostFingerprint || ''
     s.files.protocol = cfg.files.protocol === 'rustdesk' ? 'rustdesk' : 'sftp'
     s.files.host = cfg.files.host || ''
     s.files.port = String(cfg.files.port || 22)
@@ -339,6 +345,7 @@ function buildConfig(): ResourceConfig {
     if (s.protocol === 'ssh') {
       cfg.shell = {
         protocol: 'ssh',
+        hostFingerprint: s.hostFingerprint.trim(),
         host: s.host.trim(),
         port: Number(s.port) || 22,
         username: s.username.trim(),
@@ -357,6 +364,7 @@ function buildConfig(): ResourceConfig {
     if (f.protocol === 'sftp') {
       cfg.files = {
         protocol: 'sftp',
+        hostFingerprint: f.hostFingerprint.trim(),
         host: f.host.trim(),
         port: Number(f.port) || 22,
         username: f.username.trim(),
@@ -483,6 +491,7 @@ function validate(): string | null {
   if (state.shell.enabled) {
     const s = state.shell
     if (s.protocol === 'ssh') {
+      if (!s.hostFingerprint.trim()) return '请填写 SSH 主机指纹'
       if (!s.host.trim()) return 'SSH 会话需要填写主机地址'
       if (!s.username.trim()) return 'SSH 会话需要填写登录用户名'
       if (!validPort(s.port)) return 'SSH 端口无效'
@@ -500,6 +509,7 @@ function validate(): string | null {
   if (state.files.enabled) {
     const f = state.files
     if (f.protocol === 'sftp') {
+      if (!f.hostFingerprint.trim()) return '请填写 SFTP 主机指纹'
       if (!f.host.trim()) return 'SFTP 会话需要填写主机地址'
       if (!f.username.trim()) return 'SFTP 会话需要填写登录用户名'
       if (!validPort(f.port)) return 'SFTP 端口无效'
@@ -848,6 +858,7 @@ function close() {
           </div>
 
           <template v-if="state.shell.protocol === 'ssh'">
+            <label class="field-label">主机指纹（请通过可信渠道核对）<input class="input mono" v-model="state.shell.hostFingerprint" placeholder="SHA256:…" autocomplete="off" spellcheck="false" /></label>
             <div class="form-grid">
               <div>
                 <label class="field-label" for="sh-host">主机地址</label>
@@ -969,6 +980,7 @@ function close() {
           </div>
 
           <template v-if="state.files.protocol === 'sftp'">
+            <label class="field-label">主机指纹（请通过可信渠道核对）<input class="input mono" v-model="state.files.hostFingerprint" placeholder="SHA256:…" autocomplete="off" spellcheck="false" /></label>
             <div class="form-grid">
               <div>
                 <label class="field-label" for="fs-host">主机地址</label>

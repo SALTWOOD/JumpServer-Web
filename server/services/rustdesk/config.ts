@@ -113,6 +113,7 @@ export function normalizeServerConfig(raw: any): ServerConfig {
     const protocol = s.protocol === 'rustdesk' ? 'rustdesk' : s.protocol === 'ssh' ? 'ssh' : undefined
     if (protocol) {
       const out: NonNullable<ServerConfig['shell']> = { protocol }
+      if (typeof s.hostFingerprint === 'string') out.hostFingerprint = s.hostFingerprint
       if (typeof s.host === 'string' && s.host) out.host = s.host
       if (Number(s.port) > 0) out.port = Number(s.port)
       if (typeof s.username === 'string' && s.username) out.username = s.username
@@ -143,6 +144,7 @@ export function normalizeServerConfig(raw: any): ServerConfig {
     const protocol = f.protocol === 'rustdesk' ? 'rustdesk' : f.protocol === 'sftp' ? 'sftp' : undefined
     if (protocol) {
       const out: NonNullable<ServerConfig['files']> = { protocol }
+      if (typeof f.hostFingerprint === 'string') out.hostFingerprint = f.hostFingerprint
       if (typeof f.host === 'string' && f.host) out.host = f.host
       if (Number(f.port) > 0) out.port = Number(f.port)
       if (typeof f.username === 'string' && f.username) out.username = f.username

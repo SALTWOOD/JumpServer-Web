@@ -1,3 +1,4 @@
+import { verifyHost } from './ssh-host.js'
 import { zstdDecompressSync } from 'node:zlib'
 import type { WebSocket } from 'ws'
 import type { FastifyRequest } from 'fastify'
@@ -363,6 +364,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     conn.on('banner', (message) => send(socket, { type: 'data', data: Buffer.from(message).toString('base64') }))
 
     const connectConfig: any = {
+      hostVerifier: verifyHost(shell.hostFingerprint),
       host: shell.host,
       port: shell.port,
       username: shell.username || '',

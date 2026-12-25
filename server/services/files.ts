@@ -1,3 +1,4 @@
+import { verifyHost } from './ssh-host.js'
 import { Readable } from 'node:stream'
 import { Client as SshClient } from 'ssh2'
 import { DEMO_MODE } from '../config.js'
@@ -61,6 +62,23 @@ function wrapSftpError(err: unknown): ApiError {
   return new ApiError(502, `SFTP 操作失败：${friendly}`, 'sftp_error')
 }
 
+// Check each component without following links, including a dangling destination.
+// The remote server must also jail the account to prevent concurrent path swaps.
+export async function checkSftpPath(sftp: Pick<import('ssh2').SFTPWrapper, 'lstat'>, path: string, creating = false) {
+  let current = ''
+  for (const part of path.split('/').filter(Boolean)) {
+    current += '/' + part
+    const stats = await new Promise<import('ssh2').Stats | undefined>((resolve, reject) => {
+      sftp.lstat(current, (err, attrs) => {
+        if (!err) return resolve(attrs)
+        if (creating && current === path && Number((err as NodeJS.ErrnoException).code) === 2) return resolve(undefined)
+        reject(err)
+      })
+    })
+    if (stats && !stats.isDirectory() && !stats.isFile()) throw forbidden('不允许访问符号链接或特殊文件')
+  }
+}
+
 async function withSftp<T>(row: ResourceRow, fn: (sftp: any) => Promise<T>): Promise<T> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
@@ -87,6 +105,7 @@ async function withSftp<T>(row: ResourceRow, fn: (sftp: any) => Promise<T>): Pro
     })
     conn.on('error', (err) => done(err))
     const connectConfig: any = {
+      hostVerifier: verifyHost(f.hostFingerprint),
       host: f.host as string,
       port: f.port as number,
       username: f.username || '',
@@ -188,6 +207,7 @@ export async function listFiles(row: ResourceRow, rawPath?: string): Promise<Fil
     return { path, entries: demoList(row.id, path), protocol: f.protocol, demo: true }
   }
   const entries = await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, path)
     const st = await sftpStat(sftp, path)
     if (!st.isDirectory()) throw badRequest('目标不是目录')
     return sftpListDir(sftp, path)
@@ -209,6 +229,7 @@ export async function downloadFile(row: ResourceRow, rawPath: string): Promise<{
     return { name: file.name, stream: Readable.from(file.content), size: file.size }
   }
   const file = await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, path)
     const st = await sftpStat(sftp, path)
     if (st.isDirectory()) throw badRequest('不能下载目录')
     const data = await sftpReadFile(sftp, path)
@@ -231,6 +252,7 @@ export async function uploadFileToDir(row: ResourceRow, rawDir: string, rawName:
     return demoWrite(row.id, target, data)
   }
   await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, target, true)
     const st = await sftpStat(sftp, dir)
     if (!st.isDirectory()) throw badRequest('上传目标不是目录')
     await sftpWriteFile(sftp, target, data)
@@ -251,6 +273,7 @@ export async function makeDirectory(row: ResourceRow, rawPath: string): Promise<
     return { name: baseName(path), path, type: 'dir', size: 0, modifiedAt: new Date().toISOString() }
   }
   await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, path, true)
     try {
       await sftpStat(sftp, path)
       throw badRequest('目标位置已存在同名文件或目录')
@@ -275,6 +298,7 @@ export async function deletePath(row: ResourceRow, rawPath: string): Promise<voi
     return
   }
   await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, path)
     const st = await sftpStat(sftp, path)
     if (st.isDirectory()) await sftpRmdir(sftp, path)
     else await sftpUnlink(sftp, path)
@@ -296,6 +320,8 @@ export async function renamePath(row: ResourceRow, rawFrom: string, rawTo: strin
     return
   }
   await withSftp(row, async (sftp) => {
+    await checkSftpPath(sftp, from)
+    await checkSftpPath(sftp, to, true)
     let exists = true
     try {
       await sftpStat(sftp, to)
