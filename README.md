@@ -1,0 +1,244 @@
+# Jump · Passkey 优先的 Web 跳板控制台
+
+Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（WebAuthn）** 登录，通过浏览器使用服务器的 **RustDesk 图形桌面、SSH / RustDesk 终端、SFTP / RustDesk 文件传输**。所有主机地址、RustDesk ID、中继服务器、Public Key、访问密码与 SSH 私钥全部托管在跳板服务器上，浏览器只与 Jump 通信，**从不接触这些连接信息**。
+
+- 前端：Vue 3 + TypeScript + Vite + Tailwind CSS v4（shadcn 风格自建设计系统，明/暗主题），图形会话使用 **WebCodecs + Canvas** 解码
+- 后端：Fastify 5 + SQLite（Node 内置 `node:sqlite`）+ WebSocket + 原生连接器（`ssh2` 中继、内置 RustDesk 协议桥接）
+- 登录：`@simplewebauthn/server` + `@simplewebauthn/browser`，**仅 Passkey**，不存在密码登录接口
+- 加密：AES-256-GCM 保险库（`v1.<iv>.<tag>.<ciphertext>`），API 永不回传明文
+- RustDesk 协议：后端纯 TypeScript 实现（protobuf 编解码、BytesCodec 分帧、sodium secretbox / X25519 KX、rendezvous 打洞、中继配对、端到端握手与登录）
+
+---
+
+## 1. 功能总览
+
+| 模块 | 说明 |
+| --- | --- |
+| 登录 / 初始化 / 邀请 | `/setup` 首次初始化管理员 → `/login` 可发现凭据 Passkey 登录 → 管理员创建邀请链接 `/invite/:token`，受邀人设置姓名并绑定 Passkey |
+| 工作台 | 资源在线状态、7 天会话趋势（图形 / 终端 / 文件）、活跃会话（可结束）、类型分布、最近审计 |
+| 资源 | 仅 **服务器** 一种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；管理员可新建、编辑、健康检查、删除，成员只看到已授权通道 |
+| 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
+| 会话记录 | 全部活跃/历史会话、时长、通道、协议、客户端 IP；管理员可强制结束任意会话 |
+| 访问控制 | 资源 ×（成员 / 分组）× 通道的授权矩阵，直接授权 ∪ 分组授权，支持逐通道细化 |
+| 成员与分组 | 成员角色/状态/分组管理、强制下线、Passkey 数量；邀请链接创建/复制/撤销；分组颜色、成员管理 |
+| 审计日志 | 分类/状态/操作者/关键词筛选、分页、导出当前页 CSV |
+| 系统设置 | 工作空间名称、Passkey-only / 会话有效期 / 保险库状态、RustDesk 桥接状态 |
+
+### 服务器资源与通道
+
+| 通道 | 可用协议 | 说明 |
+| --- | --- | --- |
+| `desktop` 图形会话 | **RustDesk** | Jump 后端桥接 RustDesk 协议；视频流与输入事件经 `/ws/desktop/:id` 中继，浏览器仅看到编码视频帧 |
+| `shell` 命令行会话 | **SSH**（Jump 经 `ssh2` 中继）· **RustDesk 终端**（`TerminalAction`/`TerminalResponse` 桥接） | RustDesk 终端默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
+| `files` 文件管理 | **SFTP**（Jump 经 `ssh2` 中继）· **RustDesk 文件传输**（`FileAction`/`FileResponse` 桥接） | RustDesk 文件传输默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
+
+三类通道彼此独立：一台主机可以只开图形会话，也可以只开 SSH 终端，或任意组合；未配置的通道不会出现在工作台与授权面板中。
+
+### RustDesk 连接模式
+
+`config.desktop.rustdesk.mode` 支持三种模式：
+
+1. `public`：使用官方公共 rendezvous 服务器（`rs-ny.rustdesk.com:21116`，中继 `rs-ny.rustdesk.com:21117`，内置官方 Public Key）；
+2. `self`：使用自建开源 `rustdesk-server`（hbbs / hbbr）。需填写 `server`（hbbs 地址，`host` 或 `host:port`），可选 `relay`（hbbr 地址，默认取 hbbs 下发的中继或 `server:21117`）与 `publicKey`（32 字节 Ed25519 公钥的 Base64）；
+3. `direct`：**直连模式**。不走 rendezvous / 中继，Jump 后端直接连接目标主机 RustDesk 的「IP 直连 / Direct IP Access」监听端口（`directHost` + `directPort`，默认 `21118`）。传输为**明文 TCP（无 RustDesk 流加密）**，登录密码仍按主机 `Hash{salt, challenge}` 挑战做 SHA-256 哈希后发送。该模式不需要 RustDesk ID（可留空），目标主机需在 RustDesk 设置中开启「允许 IP 直连」并放行端口。
+
+- 当自建 hbbs 启用加密握手（发送 `KeyExchange`）时，必须填写正确的 `publicKey` 才能建立加密连接；不匹配会返回 `handshake_failed`。
+- 在 `public` / `self` 模式下，如果对端主机没有接受中继而是返回 `PunchHoleResponse`（带对端打洞地址），Jump 后端会解码 RustDesk `AddrMangle` 地址并**尝试 TCP 直连打洞**（同样完成 sodium 端到端握手与登录）；直连失败时自动回退为新开连接发送 `RequestRelay` → `RelayResponse` → 中继连接。因此无论目标 RustDesk 版本选择直连打洞还是中继，都能建立会话。
+- 资源详情与系统设置中的 Public Key、直连地址仅管理员可见，成员视图完全隐藏。
+- RustDesk 终端 / 文件传输可在各自通道填写**可选覆盖**（ID、模式、服务器、中继、Public Key、直连地址/端口）；留空则继承图形会话的配置。各通道可单独托管密码，留空时回退使用图形会话槽位的密码。
+- RustDesk 文件传输要求存在访问密码（目标主机处于「点击接受」免密模式时无法由后端自动完成）。
+
+### RustDesk 协议桥接（Jump 后端转译）
+
+Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与受控主机「对话」，再把结果转译成浏览器可用的形式：
+
+```
+浏览器                               Jump 后端                            RustDesk 主机
+  │  ws://…/ws/desktop/:id              │                                      │
+  │  JSON 鼠标/键盘/刷新/关闭  ────────▶ │                                      │
+  │                                     │  TCP ─▶ hbbs（rendezvous）            │
+  │                                     │    · KeyExchange 验签/加密（Public Key）│
+  │                                     │    · PunchHoleRequest(force_relay)     │
+  │                                     │  ◀─ RelayResponse{uuid, relay, pk}     │
+  │                                     │  TCP ─▶ hbbr（中继配对 RequestRelay）  │
+  │                                     │    · sodium 端到端握手（signed_id /    │
+  │                                     │      public_key，KX v0/v1 方向分离密钥）│
+  │                                     │    · Hash 挑战 → LoginRequest 哈希密码  │
+  │                                     │    · TestDelay 回显保活                │
+  │                                     │  ◀─ VideoFrame(VP9/VP8/AV1/H264/H265)  │
+  │  ◀──── 二进制帧 [u32 头长][JSON 头][负载]  │                                      │
+  │                                     │                                      │
+  │  ws://…/ws/terminal/:id ───────────▶ │  SSH 中继 或 TerminalAction 桥接        │
+  │  /api/files/:id/* ─────────────────▶ │  SFTP 中继 或 FileAction/FileResponse   │
+```
+
+- **分帧与加密**：RustDesk `BytesCodec` 长度前缀帧；rendezvous / 中继 / 直连打洞链路上，握手完成后全部帧使用 XSalsa20-Poly1305 `secretbox` 加密（24 字节 nonce 为从 1 递增的 u64 计数器）；KX v1 使用 BLAKE2b 按方向（发起方/响应方）+ 协商转录派生收发分离子密钥，KX v0 兼容单向共享密钥。加密帧在协议读取时按当前密钥状态惰性解密，避免同包多帧在握手状态切换前被误处理。
+- **路由协商**：`PunchHoleRequest(nat_type=SYMMETRIC, force_relay=true)` → 若 `RelayResponse` 直接建立中继；若收到 `PunchHoleResponse` 则解码 `AddrMangle` 对端地址尝试 TCP 直连打洞（4 秒超时），失败后用新连接 `RequestRelay` 回退中继（最多 3 次）。`direct` 模式直接 TCP 连接主机直连端口，无需 rendezvous 握手与 `signed_id`/`PublicKey` 交换，收到 `Hash` 后直接提交 `LoginRequest`（`username` 为直连 IP 或 `domain:port`）。
+- **图形会话**：`/ws/desktop/:id` 文本消息为 JSON（`status` / `ready` / `streaming` / `peer` / `cursor` / `messagebox` / `closed` / `error`，以及客户端 `ping` / `mouse` / `key` / `refresh` / `close`）；视频帧为二进制 `[u32 LE 头长][JSON 头 {c,k,p,d}][原始编码帧]`，`c` 为 `vp9|vp8|av1|h264|h265`，`k` 是否关键帧，`p` PTS，`d` 显示器序号。浏览器用 WebCodecs `VideoDecoder` 解码并绘制到 Canvas，输入事件转换为 RustDesk `MouseEvent` / `KeyEvent`（Legacy 模式 + `ControlKey` 特殊键）。
+- **终端**：后端发送 `TerminalAction.open/data/resize/close`，解析 `TerminalResponse.opened/data/closed/error`；`data.compressed` 时按 **zstd** 解压/压缩；WebSocket 协议与 SSH 终端一致（`ready` / `data` base64 / `input` base64 / `resize` / `exit` / `error`）。
+- **文件传输**：`read_dir`、`send`（下载：`digest → send_confirm → block* → done`）、`receive`（上传：对端 `digest` 握手 → 64KB 分块 → `done`）、`create`（mkdir）、`rename`（同目录）、`remove_file`、`remove_dir`；`block/file_response.data.compressed` 支持 zstd。浏览器路径为以 `/` 为根的虚拟路径，Windows 主机盘符映射为 `/C:` 等节点；单次上传上限 50MB、下载上限 256MB。
+- **信息隐藏**：RustDesk ID、hbbs/hbbr 地址与端口、Public Key、访问密码只存在于后端配置、保险库与后端到主机的连接中；成员 DTO、会话描述、WebSocket 文本消息、错误消息与审计日志中均不出现（错误统一映射为中文提示，如「RustDesk 访问密码错误…」）。排查问题时可在服务端设置 `JUMP_RUSTDESK_DEBUG=1` 打印桥接日志（仅服务端控制台，不进入浏览器）。
+
+### 演示沙箱
+
+演示资源（`is_demo=1` 且演示模式开启）不连接真实主机：
+
+- 图形会话打开内置的演示桌面（`DemoDesktop`）并明确标注「演示 · 未连接真实主机」；不经过 `/ws/desktop` 桥接。
+- 终端使用内置 `DemoShell` 命令沙箱；文件管理使用内置 `demo_fs` 沙箱（即使资源配置为 RustDesk 协议也同样走沙箱）。
+- 演示资源在演示模式下请求 `/ws/desktop/:id` 会返回 `demo_resource` 错误。
+
+---
+
+## 2. 快速开始
+
+要求：Node.js ≥ 22.5（内置 `node:sqlite`、`zlib.zstd*`）与 pnpm。图形会话需要浏览器支持 **WebCodecs**（Chrome / Edge 94+、Safari 16.4+、Firefox 130+ 等）。
+
+```bash
+pnpm install
+
+# 开发模式（API :8787 + Vite :5173，默认开启演示模式）
+pnpm dev
+# 打开 http://localhost:5173
+
+# 生产模式（构建静态资源后由 Fastify 单端口托管，默认 :3000，首次访问进入 /setup）
+pnpm build
+pnpm start
+
+# 生产构建 + 演示模式（仅预览/体验用）
+pnpm start:demo
+```
+
+> 本项目脚本全部使用 `pnpm`，请勿使用 `npm install` 生成混杂的锁文件。
+
+### 演示模式
+
+`JUMP_DEMO_MODE=1` 时后端自动写入演示工作空间「栖川科技」：
+
+- 演示账号：管理员 `林知远`、成员 `陈予安`（另有苏晚、周屿等），可在登录页一键进入；真实生产环境请使用 Passkey；
+- 演示服务器 4 台：
+  - `prod-web-01`：RustDesk（自建模式）+ SSH + SFTP（演示沙箱）；
+  - `prod-core-01`：RustDesk（公共模式）+ SSH + **RustDesk 文件传输**（复用图形配置）；
+  - `fin-win-07`：仅 RustDesk 图形会话（Windows 工作站）；
+  - `design-gpu-03`：RustDesk 图形 + **RustDesk 终端** + **RustDesk 文件传输**（均复用图形配置）；
+- 演示终端、文件管理器、桌面均为本地沙箱，不连接外网。
+
+---
+
+## 3. 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | 生产 `3000` / 其他 `8787` | HTTP 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `NODE_ENV` | — | `production` 时启用静态资源托管，并默认关闭演示模式 |
+| `JUMP_DEMO_MODE` | 非生产默认开启 | `1` 开启演示模式（演示账号/演示资源/演示登录）；`0` 强制关闭 |
+| `JUMP_DATA_DIR` | `./data` | SQLite 数据库（`jump.sqlite3`）、`master.key` 与演示数据所在目录 |
+| `JUMP_MASTER_KEY` | 自动生成 `data/master.key` | 保险库主密钥，**32 字节的 base64 字符串**；生产环境强烈建议显式注入并做好备份 |
+| `JUMP_SESSION_TTL_DAYS` | `14` | 登录会话（Cookie）有效期 |
+| `JUMP_PUBLIC_ORIGIN` | — | 站点对外 Origin（如 `https://jump.example.com`），用于反向代理后的 CSRF 同源判断与邀请链接 |
+| `JUMP_RUSTDESK_DEBUG` | — | 设为 `1` 时在服务端控制台输出 RustDesk 桥接诊断日志（不发送给浏览器） |
+| `JUMP_COOKIE_SECURE` | — | 设为 `1` 强制会话 Cookie 带 `Secure`（HTTPS 反代已自动识别时可省略） |
+| `JUMP_TRUST_PROXY` | `1` | 设为 `0` 时不信任 `X-Forwarded-*`（仅当 Jump 直接暴露、前方无反向代理时关闭） |
+
+服务不会自动读取 `.env` 文件：请通过 shell、systemd、Docker 或 PM2 注入环境变量（或 `set -a; source .env; set +a` 后再启动）。变量清单见 `.env.example`。
+
+---
+
+## 4. 生产部署与 Passkey 要求
+
+1. **必须 HTTPS**：WebAuthn 只在安全上下文可用（`https://` 域名，或本机 `http://localhost`）。反向代理（Nginx / Caddy / Traefik）终止 TLS 后转发到 Jump 即可。
+2. **RP ID 自动推导**：`rpID` 取请求的 Host（去掉端口），请确保对外域名稳定，且与反向代理传递的 `Host` 头一致。更换域名后旧 Passkey 将不再可用，需要管理员在成员管理中为账号重新绑定。
+3. **主密钥**：设置 `JUMP_MASTER_KEY`（`openssl rand -base64 32`），否则使用自动生成的 `data/master.key`。丢失主密钥将无法解密已托管的凭据，需要重新录入。
+4. **关闭演示模式**：生产默认关闭（`pnpm start` / `NODE_ENV=production`），也可显式设置 `JUMP_DEMO_MODE=0`。数据库为空时开放 `/setup` 创建首个管理员，初始化完成后自动跳转登录。
+5. **反向代理**：需要转发 WebSocket（`/ws/desktop/:id`、`/ws/terminal/:id`），适当放宽代理读超时，并保留 `Host` 头。二进制视频帧可能较大，请关闭对 WebSocket 的响应缓冲。
+6. **网络出口**：Jump 服务器需要能访问所配置的 RustDesk rendezvous（`public` 模式访问 `rs-ny.rustdesk.com:21116` 与中继 `21117`；`self` 模式访问自建 hbbs / hbbr 端口），以及 SSH / SFTP 目标主机端口。
+7. **备份与权限**：定期备份 `data/jump.sqlite3`（及 `-wal`/`-shm`）与主密钥；`JUMP_MASTER_KEY` 建议通过密钥管理注入，不要与数据目录放在同一备份中。以低权限专用用户运行进程，限制 `data/` 权限为 `700`。
+8. **就绪检查**：`GET /api/health` 返回 `{ "ok": true }`，可用于负载均衡健康检查；访问日志与异常堆栈输出到 stderr/stdout。
+
+```bash
+pnpm build
+JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="$(openssl rand -base64 32)" \
+  JUMP_PUBLIC_ORIGIN="https://jump.example.com" \
+  JUMP_COOKIE_SECURE=1 \
+  NODE_ENV=production PORT=3000 pnpm start
+```
+
+---
+
+## 5. 安全模型
+
+- **无密码登录**：只有 Passkey 注册/认证端点，没有密码校验逻辑；登录使用可发现凭据（discoverable credentials）。
+- **会话 Cookie**：`HttpOnly` + `SameSite=Lax`（HTTPS 下 `Secure`），数据库仅保存会话哈希；退出或撤销后立即失效。
+- **CSRF / 跨站**：所有 `POST/PUT/PATCH/DELETE /api/*` 与 WebSocket 升级校验 `Origin` 与请求 Host / `JUMP_PUBLIC_ORIGIN` 一致，跨站请求被拒绝（`403 csrf_origin_mismatch` / WS 4403）。
+- **响应头与错误**：统一发送 CSP、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`；`index.html` 不缓存、带哈希静态资源长期缓存；未预期异常只返回通用 500，不泄露堆栈或内部错误信息，详细错误仅写服务端日志。
+- **凭据保险库**：访问密码、SSH 私钥按资源 × 槽位（`desktop` / `shell` / `files`）以 AES-256-GCM 加密存储；DTO 只返回 `secretSlots.configured` 与更新时间，任何接口都不回传明文。RustDesk 终端/文件传输未单独托管密码时回退使用 `desktop` 槽位。
+- **最小权限**：成员看到的资源通道 = 直接授权 ∪ 所属分组授权；成员 DTO 中 `config` 为 `null`，会话描述已脱敏（不含 RustDesk ID、中继地址、Public Key、主机用户名等），`GET /api/resources/:id/sessions` 对成员同样隐藏配置；每个连接入口（REST / WebSocket）在建立任何上游连接前执行通道级校验（`channel_forbidden` / WebSocket 关闭码 4403）。
+- **桥接隔离**：RustDesk 桥接在 Jump 进程内完成，浏览器只接收编码视频帧与脱敏状态消息；输入事件严格校验字段与范围后才转发；上游错误不会原样回显。
+- **审计**：登录、资源变更、授权、会话发起/结束、文件操作、设置修改均写入只追加的 `audit_logs`；审计详情不包含任何连接密钥。
+- **路径安全**：SFTP 限制在资源的 `rootPath` 内；RustDesk 文件传输使用虚拟根路径并拒绝 `..` 逃逸（`403`），跨目录移动返回 `files_move_unsupported`。
+
+---
+
+## 6. 项目结构
+
+```
+server/
+  app.ts / index.ts / config.ts
+  lib/        crypto（AES-GCM / 随机）· db（SQLite）· auth · audit · http · resources · seed
+  routes/     auth · people · resources · workspace · connectors
+  services/   vault · sessions · terminal（SSH 中继 / RustDesk 终端 / WebSocket）
+              files（SFTP 中继 / RustDesk 文件传输路由）· rustdesk-files
+              demo-fs · demo-shell
+              rustdesk/  proto（protobuf 模式表编解码）· crypto（sodium 封装/KX 派生）
+                         wire（BytesCodec 分帧 + 加密链路）· config（地址解析/继承/密码解析）
+                         session（ rendezvous / 中继 / 握手 / 登录 / 会话）· desktop（/ws/desktop）
+shared/types.ts        前后端共享 DTO 与常量
+src/
+  pages/      Login · Setup · Invite · Dashboard · Resources · ResourceDetail · Sessions
+              Access · Members · Groups · Audit · Settings · Workspace
+  components/ AppLayout 相关、ResourceFormModal、ResourceGrantsPanel、DesktopViewerModal、
+              DemoDesktop、TerminalPane、FileBrowser、CommandPalette、SecurityModal、ToastHost 等
+  lib/        api · auth · meta · labels · format · theme · toast
+tests/
+  api.test.ts          端到端 API + 协议桥接测试（隔离临时数据目录 + 真实本地端口）
+  fake-rustdesk.ts     进程内伪 RustDesk 服务端（hbbs + hbbr + 受控对端）
+```
+
+---
+
+## 7. 常用脚本
+
+| 命令 | 作用 |
+| --- | --- |
+| `pnpm dev` | 同时启动 API（tsx watch）与 Vite 开发服务器 |
+| `pnpm dev:api` / `pnpm dev:web` | 单独启动后端 / 前端 |
+| `pnpm build` | `vite build` 生成 `dist/` |
+| `pnpm start` | 生产模式（`NODE_ENV=production`，演示模式关闭，端口 3000） |
+| `pnpm start:demo` | 生产构建 + 演示模式（预览用） |
+| `pnpm typecheck` | `vue-tsc --noEmit`，覆盖前端、后端与测试 |
+| `pnpm test` | 运行 236 项端到端检查（隔离临时目录，不污染 `data/`） |
+
+### 测试覆盖
+
+`tests/api.test.ts` 使用 Fastify `inject()` 处理 REST 请求，并在 `127.0.0.1` 临时端口上通过 `ws` 客户端测试真实的 WebSocket 桥接；`tests/fake-rustdesk.ts` 在进程内启动伪 hbbs / hbbr 与受控 RustDesk 对端（实现真实的分帧、加密、握手、终端与文件传输状态机）。覆盖：
+
+- 健康检查与元信息、Passkey-only 登录面、CSRF、演示登录、登出与会话失效；
+- 资源 CRUD 与校验（仅服务器类型；仅允许 RustDesk / SSH / SFTP；通道可任意组合；`self` 必须有 hbbs；Public Key 必须为 32 字节；旧协议 RDP/Telnet/WebDAV/website 被拒绝）、凭据轮换与零明文泄漏；
+- 成员范围与逐通道授权、WebSocket 未授权拦截、成员视角配置脱敏（列表/详情/会话描述/WS 文本/错误/审计均不含 ID、地址、公钥、密码）；
+- 演示 SFTP 沙箱上传/下载/重命名/删除、演示桌面启动、演示终端；
+- **RustDesk 协议桥接**：hbbs 密钥交换与打洞/中继请求、hbbr 配对、sodium 端到端握手、登录密码哈希、TestDelay 回显、图形会话二进制 VP9 帧与鼠标/键盘/滚轮/刷新事件转发、错误密码与公钥不匹配的脱敏错误、RustDesk 终端（zstd 压缩输出、resize）、RustDesk 文件传输（列目录、下载、上传含多分块、同目录重命名、跨目录拒绝、删除文件/目录）；
+- **直连模式 / 打洞直连 / 中继回退**：`direct` 模式明文 TCP 直连（桌面/终端/文件，无 rendezvous）、`PunchHoleResponse` 带对端地址时直连打洞成功、打洞地址不可达时自动 `RequestRelay` 中继回退；
+- 成员/分组/邀请、系统设置与审计筛选分页、通知与清理。
+
+---
+
+## 8. 已知边界
+
+- **图形会话仅支持 RustDesk**，且仅处理编码视频帧（VP9 / VP8 / AV1 / H.264 / H.265）；H.264/H.265 依赖浏览器硬件解码能力，默认协商 VP9。目标主机若发送原始 RGB/YUV 帧会返回 `unsupported_frame` 提示；音频、剪贴板暂未桥接。
+- 未配置 Public Key 时，若自建 hbbs 启用了加密握手会直接报错；若服务器未发送 `KeyExchange`（旧版）则跳过服务器验签，但仍会与主机进行端到端加密。
+- `direct` 直连模式为明文 TCP（RustDesk 直连协议本身不做流加密），仅应在可信网络或已通过 HTTPS 访问 Jump 的场景下使用；目标主机需开启 RustDesk「IP 直连」（默认端口 21118），且 Jump 服务器需能直接访问该端口。
+- RustDesk 终端与文件传输无界面交互：终端仅转发 stdin/stdout 与窗口行列；文件重命名仅支持同目录；文件上传/下载受 50MB / 256MB 中继上限限制。
+- 浏览器必须支持 WebCodecs；不支持时图形会话会给出明确错误提示，终端与文件管理不受影响。
+- 演示资源与演示沙箱数据仅用于体验流程，不代表真实主机连通性。
+- 测试套件会在 `127.0.0.1` 临时端口启动真实监听，并启动进程内伪 RustDesk 服务；测试结束自动关闭并清理临时数据目录。
+- 进程内未实现登录/接口级速率限制，建议在反向代理或网关层对 `/api/auth/*`、`/api/invites/*` 配置合理的限流。

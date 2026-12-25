@@ -1,0 +1,1289 @@
+/**
+ * Jump · end-to-end API + protocol tests
+ *
+ * Runs against an isolated temporary data directory with JUMP_DEMO_MODE=1.
+ * REST calls use Fastify's `inject()`, while WebSocket bridge sessions (desktop,
+ * terminal, and the RustDesk protocol stack itself) run against a real listener
+ * and an in-process fake RustDesk server pair (hbbs + hbbr + controlled peer).
+ *
+ * Run with:  pnpm test
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import WebSocket from 'ws'
+
+// --- Environment must be set BEFORE importing server modules (config reads env at import time)
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jump-test-'))
+process.env.JUMP_DEMO_MODE = '1'
+process.env.JUMP_DATA_DIR = TMP
+process.env.JUMP_MASTER_KEY = Buffer.alloc(32, 7).toString('base64')
+process.env.NODE_ENV = 'test'
+
+const { buildApp } = await import('../server/app.js')
+const { startFakeRustDesk } = await import('./fake-rustdesk.js')
+const app = await buildApp()
+await app.listen({ port: 0, host: '127.0.0.1' })
+const addr = app.server.address()
+const PORT = typeof addr === 'object' && addr ? addr.port : 0
+
+let passed = 0
+const failures: string[] = []
+
+function check(name: string, cond: unknown, extra = ''): void {
+  if (cond) {
+    passed++
+    console.log(`  \u2713 ${name}`)
+  } else {
+    failures.push(`${name}${extra ? ` — ${extra}` : ''}`)
+    console.error(`  \u2717 ${name}${extra ? ` — ${extra}` : ''}`)
+  }
+}
+
+function parse(res: any): any {
+  try {
+    return JSON.parse(res.body)
+  } catch {
+    return res.body
+  }
+}
+
+function section(title: string): void {
+  console.log(`\n\u25B8 ${title}`)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function waitFor(fn: () => boolean, timeoutMs = 8000, label = 'condition'): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (fn()) return true
+    await sleep(40)
+  }
+  return fn()
+}
+
+function makeClient() {
+  const jar = new Map<string, string>()
+  const client = {
+    jar,
+    cookieHeader(): string {
+      return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+    },
+    async req(
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+      url: string,
+      opts: { payload?: any; headers?: Record<string, string>; origin?: string } = {},
+    ) {
+      const headers: Record<string, string> = { ...(opts.headers || {}) }
+      const cookie = client.cookieHeader()
+      if (cookie) headers.cookie = cookie
+      if (opts.origin) headers.origin = opts.origin
+      const res = await app.inject({ method, url, payload: opts.payload, headers })
+      const sc = res.headers['set-cookie']
+      if (sc) {
+        for (const line of Array.isArray(sc) ? sc : [sc]) {
+          const first = String(line).split(';')[0]
+          const eq = first.indexOf('=')
+          if (eq > 0) jar.set(first.slice(0, eq), first.slice(eq + 1))
+        }
+      }
+      return res
+    },
+  }
+  return client
+}
+
+/** Minimal WebSocket test client collecting JSON text + RustDesk binary frames. */
+function openWs(wsPath: string, client?: { cookieHeader(): string }) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}${wsPath}`, {
+    headers: client ? { cookie: client.cookieHeader() } : {},
+  })
+  const events: any[] = []
+  const waiters: { test: (e: any) => boolean; resolve: (e: any) => void; timer: any }[] = []
+  let closeCode = 0
+  const push = (ev: any) => {
+    events.push(ev)
+    for (let i = 0; i < waiters.length; i++) {
+      const w = waiters[i]
+      if (w.test(ev)) {
+        waiters.splice(i, 1)
+        clearTimeout(w.timer)
+        w.resolve(ev)
+        return
+      }
+    }
+  }
+  ws.on('message', (data: any, isBinary: boolean) => {
+    if (isBinary) {
+      const b = Buffer.from(data as Buffer)
+      const hlen = b.readUInt32LE(0)
+      let header: any = null
+      try {
+        header = JSON.parse(b.subarray(4, 4 + hlen).toString('utf8'))
+      } catch {
+        header = null
+      }
+      push({ kind: 'binary', header, data: b.subarray(4 + hlen) })
+    } else {
+      try {
+        push({ kind: 'text', ...JSON.parse(data.toString()) })
+      } catch {
+        push({ kind: 'raw', raw: data.toString() })
+      }
+    }
+  })
+  ws.on('close', (code: number) => {
+    closeCode = code
+    push({ kind: 'close', code })
+  })
+  ws.on('error', () => {
+    /* surfaced via close / timeout */
+  })
+  const opened = new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve())
+    ws.once('error', (e) => reject(e))
+  })
+  function waitEvent(pred: (e: any) => boolean, ms = 15000, label = 'ws event'): Promise<any> {
+    const found = events.find(pred)
+    if (found) return Promise.resolve(found)
+    return new Promise((resolve, reject) => {
+      const w = {
+        test: pred,
+        resolve,
+        timer: setTimeout(() => {
+          const idx = waiters.indexOf(w)
+          if (idx >= 0) waiters.splice(idx, 1)
+          const summary = events.map((e) => (e.kind === 'text' ? { type: e.type, code: e.code, message: e.message } : e.kind === 'close' ? `close:${e.code}` : e.kind))
+          reject(new Error(`timeout waiting for ${label}; events=${JSON.stringify(summary)}`))
+        }, ms),
+      }
+      waiters.push(w)
+    })
+  }
+  function json(pred: (m: any) => boolean, ms = 15000, label = 'ws message'): Promise<any> {
+    return waitEvent((e) => e.kind === 'text' && pred(e), ms, label)
+  }
+  function binary(ms = 15000): Promise<any> {
+    const found = events.find((e) => e.kind === 'binary')
+    if (found) return Promise.resolve(found)
+    // wait for the next binary frame (not an already-consumed one)
+    return waitEvent((e) => e.kind === 'binary' && !e.__seen, ms, 'binary frame').then((e) => {
+      e.__seen = true
+      return e
+    })
+  }
+  function nextBinary(afterIndex: number, ms = 15000): Promise<any> {
+    const found = events.slice(afterIndex).find((e) => e.kind === 'binary')
+    if (found) return Promise.resolve(found)
+    return waitEvent((e) => e.kind === 'binary' && events.indexOf(e) >= afterIndex, ms, 'next binary frame')
+  }
+  function send(obj: any): void {
+    ws.send(JSON.stringify(obj))
+  }
+  function close(): void {
+    try {
+      ws.close()
+    } catch {
+      /* ignore */
+    }
+  }
+  function textMessages(): any[] {
+    return events.filter((e) => e.kind === 'text')
+  }
+  return {
+    ws,
+    events,
+    opened,
+    waitEvent,
+    json,
+    binary,
+    nextBinary,
+    send,
+    close,
+    textMessages,
+    get closeCode() {
+      return closeCode
+    },
+  }
+}
+
+function b64(s: string): string {
+  return Buffer.from(s, 'utf8').toString('base64')
+}
+
+function fromB64(s: string): string {
+  return Buffer.from(s, 'base64').toString('utf8')
+}
+
+const anon = makeClient()
+const admin = makeClient()
+const member = makeClient()
+
+const adminSecret = 'Sup3r-Secret-Desktop-Pass!'
+const shellSecret = 'Sup3r-Secret-Shell-Pass!'
+const sftpSecret = 'Sup3r-Secret-Sftp-Pass!'
+const RD_PASSWORD = 'Rd-Bridge-Pass-9!'
+let testResourceId = ''
+let testGrantId = ''
+let demoSessionId = ''
+let bridgeId = ''
+let wrongPassId = ''
+let badKeyId = ''
+const cleanupResourceIds: string[] = []
+
+try {
+  // =========================================================================
+  section('1. Health, meta & access control baseline')
+  // =========================================================================
+  {
+    const health = await anon.req('GET', '/api/health')
+    check('GET /api/health → 200 ok', health.statusCode === 200 && parse(health).ok === true, health.body.slice(0, 120))
+
+    const meta = parse(await anon.req('GET', '/api/meta'))
+    check('GET /api/meta reports demo mode + seeded workspace', meta.demoMode === true && meta.needsSetup === false, JSON.stringify(meta).slice(0, 180))
+    check('meta exposes rpID + version', typeof meta.rpID === 'string' && !!meta.rpID && typeof meta.version === 'string')
+
+    const dash = await anon.req('GET', '/api/dashboard')
+    check('unauthenticated /api/dashboard → 401', dash.statusCode === 401, `got ${dash.statusCode}`)
+
+    const resList = await anon.req('GET', '/api/resources')
+    check('unauthenticated /api/resources → 401', resList.statusCode === 401, `got ${resList.statusCode}`)
+
+    const settings = await anon.req('GET', '/api/settings')
+    check('unauthenticated /api/settings → 401/403', [401, 403].includes(settings.statusCode), `got ${settings.statusCode}`)
+
+    const evil = await anon.req('POST', '/api/demo/login', { payload: { role: 'admin' }, origin: 'http://evil.example' })
+    check('cross-origin mutating request rejected (CSRF)', evil.statusCode === 403 && parse(evil).code === 'csrf_origin_mismatch', evil.body.slice(0, 120))
+
+    // Removed products must be gone from the API surface
+    const oldStorage = await anon.req('GET', '/api/storage/res_backup_s3/list')
+    check('removed storage API → 404', oldStorage.statusCode === 404, `got ${oldStorage.statusCode}`)
+    const oldDb = await anon.req('GET', '/api/db/res_order_db/schema')
+    check('removed database API → 404', oldDb.statusCode === 404, `got ${oldDb.statusCode}`)
+    const oldSite = await anon.req('GET', '/gateway/site/res_wiki_site/')
+    check('removed website proxy → 404', oldSite.statusCode === 404, `got ${oldSite.statusCode}`)
+  }
+
+  // =========================================================================
+  section('2. Passkey-only authentication surface')
+  // =========================================================================
+  {
+    const opts = await anon.req('POST', '/api/auth/login/options', { payload: {} })
+    const o = parse(opts)
+    check('POST /api/auth/login/options → challenge + options', opts.statusCode === 200 && !!o.challengeId && !!o.options?.challenge, opts.body.slice(0, 160))
+    check('login options are discoverable (no allowCredentials)', Array.isArray(o.options?.allowCredentials) && o.options.allowCredentials.length === 0)
+
+    const passwordLogin = await anon.req('POST', '/api/auth/login', { payload: { email: 'admin@example.com', password: 'anything' } })
+    check('POST /api/auth/login (password) does not exist → 404', passwordLogin.statusCode === 404, `got ${passwordLogin.statusCode}`)
+
+    const badVerify = await anon.req('POST', '/api/auth/login/verify', { payload: { challengeId: o.challengeId, response: { id: 'unknown-credential', response: {} } } })
+    check('login verify with unknown passkey fails (4xx)', badVerify.statusCode >= 400 && badVerify.statusCode < 500, `got ${badVerify.statusCode}`)
+
+    const login = await admin.req('POST', '/api/demo/login', { payload: { role: 'admin' } })
+    check('demo admin login → 200 admin user', login.statusCode === 200 && parse(login).user?.role === 'admin', login.body.slice(0, 160))
+    check('session cookie issued', admin.jar.has('jump_session'))
+
+    const sess = parse(await admin.req('GET', '/api/auth/session'))
+    check('GET /api/auth/session → admin + workspace', sess.user?.role === 'admin' && !!sess.workspaceName && sess.demoMode === true, JSON.stringify(sess).slice(0, 200))
+    check('session response has no legacy gateway config', !('gatewayConfigured' in sess))
+
+    const mLogin = await member.req('POST', '/api/demo/login', { payload: { role: 'member' } })
+    const mUser = parse(mLogin).user
+    check('demo member login → 200 member user', mLogin.statusCode === 200 && mUser?.role === 'member' && mUser?.name === '陈予安', mLogin.body.slice(0, 160))
+  }
+
+  // =========================================================================
+  section('3. Admin dashboard & seeded three-channel servers')
+  // =========================================================================
+  {
+    const dash = await admin.req('GET', '/api/dashboard')
+    const d = parse(dash)
+    check('admin dashboard loads with seeded servers', dash.statusCode === 200 && d.resources?.total === 4, `total=${d.resources?.total}`)
+    check('resource type map only contains server', d.resources?.byType?.server === 4 && Object.keys(d.resources.byType).length === 1, JSON.stringify(d.resources?.byType))
+    check('7-day session trend present', Array.isArray(d.sessions?.trend) && d.sessions.trend.length === 7)
+    check('session channel counters are desktop/shell/files only', ['desktop', 'shell', 'files'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell', JSON.stringify(d.sessions?.byChannel))
+    check('member stats visible to admin', d.members?.total >= 4 && typeof d.members?.passkeys === 'number')
+    check('active sessions list populated', Array.isArray(d.activeSessions) && d.activeSessions.length >= 2)
+
+    const list = await admin.req('GET', '/api/resources')
+    const body = parse(list)
+    check('GET /api/resources admin → exactly 4 server resources', list.statusCode === 200 && body.resources.length === 4 && body.resources.every((r: any) => r.type === 'server'), list.body.slice(0, 160))
+    check('seed has no legacy resource types', !/storage_pool|database|website/.test(list.body))
+    const raw = list.body
+    check('admin API response never leaks vault plaintext', !raw.includes('demo-rustdesk') && !raw.includes('demo-ssh-pass') && !raw.includes('demo-fin-rd-pass'))
+
+    const web01 = body.resources.find((r: any) => r.id === 'res_web01')
+    check('res_web01 = desktop(self) + shell(ssh) + files(sftp)', web01?.config?.desktop?.rustdesk?.mode === 'self' && web01?.config?.shell?.protocol === 'ssh' && web01?.config?.files?.protocol === 'sftp', JSON.stringify(web01?.config)?.slice(0, 220))
+
+    const core01 = body.resources.find((r: any) => r.id === 'res_core01')
+    check('res_core01 files uses RustDesk transfer inheriting desktop config', core01?.config?.files?.protocol === 'rustdesk' && core01?.config?.files?.rootPath === '/opt/core' && !core01?.config?.files?.rustdesk?.id)
+    const fin07 = body.resources.find((r: any) => r.id === 'res_fin07')
+    check('res_fin07 is desktop-only (no shell/files required)', !!fin07?.config?.desktop && !fin07?.config?.shell && !fin07?.config?.files)
+    const gpu03 = body.resources.find((r: any) => r.id === 'res_gpu03')
+    check('res_gpu03 shell uses RustDesk terminal inheriting desktop', gpu03?.config?.shell?.protocol === 'rustdesk' && gpu03?.config?.files?.protocol === 'rustdesk')
+
+    const detail = await admin.req('GET', '/api/resources/res_web01')
+    const det = parse(detail)
+    check('resource detail → config + secretSlots + activity', detail.statusCode === 200 && det.resource.config?.shell?.protocol === 'ssh' && Array.isArray(det.activity))
+    check('res_web01 has 3 configured secret slots', det.resource.secretSlots?.length === 3 && det.resource.secretSlots.every((s: any) => s.configured))
+    check('detail JSON does not contain secret values', !detail.body.includes('demo-rustdesk'))
+
+    const noAuth = await anon.req('GET', '/api/resources/res_web01')
+    check('unauthenticated resource detail → 401', noAuth.statusCode === 401)
+  }
+
+  // =========================================================================
+  section('4. Resource CRUD, validation & secret vault handling')
+  // =========================================================================
+  {
+    const payload = {
+      type: 'server',
+      name: 'qa-test-server',
+      description: '自动化测试创建的主机',
+      tags: ['测试', 'QA'],
+      config: {
+        os: 'Ubuntu 24.04 LTS',
+        address: '10.99.0.9',
+        desktop: { protocol: 'rustdesk', rustdesk: { id: '555 000 111', mode: 'public' } },
+        shell: { protocol: 'ssh', host: '10.99.0.9', port: 22, username: 'ops', authType: 'password', term: 'xterm-256color' },
+        files: { protocol: 'sftp', host: '10.99.0.9', port: 22, username: 'ops', rootPath: '/srv', authType: 'password' },
+      },
+      secrets: {
+        desktop: { slot: 'desktop', kind: 'password', value: adminSecret },
+        shell: { slot: 'shell', kind: 'password', value: shellSecret },
+        files: { slot: 'files', kind: 'password', value: sftpSecret },
+      },
+    }
+    const created = await admin.req('POST', '/api/resources', { payload })
+    const c = parse(created)
+    testResourceId = c.resource?.id || ''
+    cleanupResourceIds.push(testResourceId)
+    check('POST /api/resources → 200 with id', created.statusCode === 200 && !!testResourceId, created.body.slice(0, 220))
+    check('created resource normalizes RustDesk id (spaces stripped)', c.resource?.config?.desktop?.rustdesk?.id === '555000111' && c.resource?.config?.files?.rootPath === '/srv')
+    check('created resource has 3 configured slots', c.resource?.secretSlots?.length === 3 && c.resource.secretSlots.every((s: any) => s.configured))
+    check('response body contains no plaintext secrets', !created.body.includes(adminSecret) && !created.body.includes(shellSecret) && !created.body.includes(sftpSecret))
+
+    const detail = await admin.req('GET', `/api/resources/${testResourceId}`)
+    check('GET created resource detail', detail.statusCode === 200 && !detail.body.includes(adminSecret))
+
+    // ---- Validation: legacy protocols/types must be rejected -----------------
+    const badType = await admin.req('POST', '/api/resources', {
+      payload: { type: 'website', name: 'qa-bad-site', description: '', tags: [], config: { url: 'demo://ops-wiki' } },
+    })
+    check('legacy resource type website rejected → 400', badType.statusCode === 400, `got ${badType.statusCode}`)
+
+    const emptyCfg = await admin.req('POST', '/api/resources', { payload: { type: 'server', name: 'qa-empty', config: {} } })
+    check('server without any channel rejected → 400', emptyCfg.statusCode === 400, `got ${emptyCfg.statusCode}`)
+
+    const rdpCfg = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-rdp',
+        config: { desktop: { protocol: 'rdp', rdp: { host: '10.0.0.1', port: 3389 } } },
+      },
+    })
+    check('desktop protocol rdp rejected → 400', rdpCfg.statusCode === 400, `got ${rdpCfg.statusCode}`)
+
+    const noId = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-noid', config: { desktop: { protocol: 'rustdesk', rustdesk: { mode: 'public' } } } },
+    })
+    check('desktop rustdesk without id rejected → 400', noId.statusCode === 400, `got ${noId.statusCode}`)
+
+    const selfNoServer = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-self-nosrv', config: { desktop: { protocol: 'rustdesk', rustdesk: { id: '123456789', mode: 'self' } } } },
+    })
+    check('self-hosted RustDesk without server rejected → 400', selfNoServer.statusCode === 400, `got ${selfNoServer.statusCode}`)
+
+    const badKey = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-badkey', config: { desktop: { protocol: 'rustdesk', rustdesk: { id: '123456789', mode: 'public', publicKey: 'not-a-32-byte-key' } } } },
+    })
+    check('invalid Public Key rejected → 400', badKey.statusCode === 400, `got ${badKey.statusCode}`)
+
+    const telnetShell = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-telnet', config: { shell: { protocol: 'telnet', host: '10.0.0.1', port: 23, username: 'root' } } },
+    })
+    check('shell protocol telnet rejected → 400', telnetShell.statusCode === 400, `got ${telnetShell.statusCode}`)
+
+    const sshNoHost = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-ssh-nohost', config: { shell: { protocol: 'ssh', username: 'ops' } } },
+    })
+    check('SSH shell without host rejected → 400', sshNoHost.statusCode === 400, `got ${sshNoHost.statusCode}`)
+
+    const webdavFiles = await admin.req('POST', '/api/resources', {
+      payload: { type: 'server', name: 'qa-webdav', config: { files: { protocol: 'webdav', host: '10.0.0.1', username: 'u' } } },
+    })
+    check('files protocol webdav rejected → 400', webdavFiles.statusCode === 400, `got ${webdavFiles.statusCode}`)
+
+    const wrongSecretKind = await admin.req('POST', '/api/resources', {
+      payload: { ...payload, name: 'qa-key-desktop', secrets: { desktop: { slot: 'desktop', kind: 'key', value: '-----BEGIN PRIVATE KEY-----' } } },
+    })
+    check('desktop slot rejects SSH private key kind → 400', wrongSecretKind.statusCode === 400, `got ${wrongSecretKind.statusCode}`)
+
+    // ---- Optional channels: each subset is valid on its own ---------------
+    const desktopOnly = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-desktop-only',
+        config: { desktop: { protocol: 'rustdesk', rustdesk: { id: '987654321', mode: 'public' } } },
+        secrets: { desktop: { kind: 'password', value: 'Desktop-Only-Pass-1!' } },
+      },
+    })
+    const desktopOnlyId = parse(desktopOnly).resource?.id || ''
+    cleanupResourceIds.push(desktopOnlyId)
+    check('desktop-only server accepted (no shell/files needed)', desktopOnly.statusCode === 200 && !!desktopOnlyId && parse(desktopOnly).resource?.secretSlots?.length === 1, desktopOnly.body.slice(0, 180))
+
+    const rustdeskChannelOnly = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-rd-channels-only',
+        config: {
+          desktop: { protocol: 'rustdesk', rustdesk: { id: '111222333', mode: 'public' } },
+          shell: { protocol: 'rustdesk', rustdesk: { id: '444555666', mode: 'self', server: 'rd.custom.example:21116', publicKey: Buffer.alloc(32, 3).toString('base64') } },
+          files: { protocol: 'rustdesk', rootPath: 'D:\\work', rustdesk: { id: '777888999', mode: 'public' } },
+        },
+        secrets: {
+          desktop: { kind: 'password', value: 'Rd-De-1!' },
+          shell: { kind: 'password', value: 'Rd-Sh-2!' },
+          files: { kind: 'password', value: 'Rd-Fi-3!' },
+        },
+      },
+    })
+    const mixedId = parse(rustdeskChannelOnly).resource?.id || ''
+    cleanupResourceIds.push(mixedId)
+    const mixedCfg = parse(rustdeskChannelOnly).resource?.config
+    check('RustDesk shell/files accept independent overrides + inherit empty overrides', rustdeskChannelOnly.statusCode === 200 && mixedCfg?.shell?.rustdesk?.id === '444555666' && mixedCfg?.files?.rustdesk?.id === '777888999' && mixedCfg?.files?.rootPath === 'D:/work', rustdeskChannelOnly.body.slice(0, 240))
+    check('RustDesk override supports its own self-hosted server + key', mixedCfg?.shell?.rustdesk?.server === 'rd.custom.example:21116' && mixedCfg?.shell?.rustdesk?.mode === 'self')
+
+    const inheritOnly = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-rd-inherit-only',
+        config: {
+          desktop: { protocol: 'rustdesk', rustdesk: { id: '121212121', mode: 'public' } },
+          shell: { protocol: 'rustdesk', rustdesk: {} },
+          files: { protocol: 'rustdesk', rustdesk: { mode: 'public' } },
+        },
+      },
+    })
+    const inheritCfg = parse(inheritOnly).resource?.config
+    check('empty RustDesk override is stored as inherit (no fields)', inheritOnly.statusCode === 200 && !inheritCfg?.shell?.rustdesk && inheritCfg?.files?.rustdesk?.mode === 'public' && !inheritCfg?.files?.rustdesk?.id, inheritOnly.body.slice(0, 220))
+    cleanupResourceIds.push(parse(inheritOnly).resource?.id || '')
+
+    // ---- Patch + rotation -------------------------------------------------
+    const patched = await admin.req('PATCH', `/api/resources/${testResourceId}`, {
+      payload: { name: 'qa-test-server-renamed', description: '已更新', tags: ['测试', 'QA', 'renamed'] },
+    })
+    check('PATCH /api/resources/:id updates metadata', patched.statusCode === 200 && parse(patched).resource?.name === 'qa-test-server-renamed')
+    check('PATCH keeps secrets intact (no plaintext leak)', !patched.body.includes(adminSecret) && parse(patched).resource?.secretSlots?.every((s: any) => s.configured))
+
+    const rotated = await admin.req('PATCH', `/api/resources/${testResourceId}`, {
+      payload: { secrets: { shell: { slot: 'shell', kind: 'password', value: 'Rotated-Shell-Secret-2!' } } },
+    })
+    check('PATCH with secrets rotates vault entry without echo', rotated.statusCode === 200 && !rotated.body.includes('Rotated-Shell-Secret-2!'))
+
+    const memberCreate = await member.req('POST', '/api/resources', { payload })
+    check('member POST /api/resources → 403', memberCreate.statusCode === 403)
+
+    // throwaway delete check
+    const tempCreate = await admin.req('POST', '/api/resources', { payload: { ...payload, name: 'qa-throwaway' } })
+    const tempId = parse(tempCreate).resource?.id
+    const del = await admin.req('DELETE', `/api/resources/${tempId}`)
+    check('DELETE /api/resources/:id succeeds', del.statusCode === 200 && parse(del).ok === true)
+    const gone = await admin.req('GET', `/api/resources/${tempId}`)
+    check('deleted resource → 404', gone.statusCode === 404, `got ${gone.statusCode}`)
+  }
+
+  // =========================================================================
+  section('5. Member scope, grants & least privilege (no config leakage)')
+  // =========================================================================
+  {
+    const list = await member.req('GET', '/api/resources')
+    const body = parse(list)
+    check('member GET /api/resources → 200', list.statusCode === 200 && Array.isArray(body.resources))
+    check('member response never exposes configs', body.resources.every((r: any) => r.config === null))
+    check('member response never leaks RustDesk ids, hosts, keys or secrets', !/948271635|736481902|rd\.qichuan\.internal|OeVuKk5nlHiXp|demo-rustdesk|demo-wndi/.test(list.body), list.body.slice(0, 200))
+    const core01 = body.resources.find((r: any) => r.id === 'res_core01')
+    check('member summary hides RustDesk details on shell/files', core01?.sessions?.every((s: any) => !/736|\d{6}/.test(s.summary || '')) && !!core01?.sessions?.find((s: any) => s.channel === 'files' && s.protocol === 'rustdesk'), JSON.stringify(core01?.sessions)?.slice(0, 200))
+
+    const web01 = body.resources.find((r: any) => r.id === 'res_web01')
+    check('member sees res_web01 via group grants (desktop/shell/files)', !!web01 && ['desktop', 'shell', 'files'].every((c) => web01.access.channels.includes(c)))
+    const fin07 = body.resources.find((r: any) => r.id === 'res_fin07')
+    check('res_fin07 only exposes granted desktop channel', fin07?.access.channels.join(',') === 'desktop')
+
+    const noDetailCfg = await member.req('GET', '/api/resources/res_web01')
+    const nd = parse(noDetailCfg)
+    check('member detail has config=null and survives', noDetailCfg.statusCode === 200 && nd.resource.config === null)
+    check('member detail body has no passwords or RustDesk host/key', !/demo-rustdesk|rd\.qichuan\.internal|OeVuKk5nlHiXp|948271635/.test(noDetailCfg.body))
+
+    check('member GET /api/users → 403', (await member.req('GET', '/api/users')).statusCode === 403)
+    const memberGroups = await member.req('GET', '/api/groups')
+    check('member GET /api/groups → 200 read-only group list', memberGroups.statusCode === 200 && Array.isArray(parse(memberGroups).groups))
+    check('member POST /api/groups → 403', (await member.req('POST', '/api/groups', { payload: { name: 'no' } })).statusCode === 403)
+    check('member GET /api/audit → 403', (await member.req('GET', '/api/audit')).statusCode === 403)
+    check('member GET /api/settings → 403', (await member.req('GET', '/api/settings')).statusCode === 403)
+    check('member PATCH /api/settings → 403', (await member.req('PATCH', '/api/settings', { payload: { workspaceName: 'hacked' } })).statusCode === 403)
+
+    // direct grant on fresh QA resource
+    const created = await admin.req('POST', '/api/access/grants', {
+      payload: { resourceId: testResourceId, subjectType: 'user', subjectId: 'usr_chen', channels: ['shell'] },
+    })
+    testGrantId = parse(created).grant?.id || ''
+    check('POST /api/access/grants creates direct shell grant', created.statusCode === 200 && !!testGrantId && parse(created).grant?.channels.join(',') === 'shell', created.body.slice(0, 200))
+
+    const afterGrant = await member.req('GET', '/api/resources')
+    const qa = parse(afterGrant).resources.find((r: any) => r.id === testResourceId)
+    check('member now sees QA resource with shell only', !!qa && qa.access.channels.join(',') === 'shell', JSON.stringify(qa?.access))
+    check('member grant visibility records direct authorization', qa?.access.via.some((v: any) => v.type === 'direct'))
+
+    const desktopDenied = await member.req('POST', `/api/connect/desktop/${testResourceId}`)
+    check('member desktop launch on non-granted channel → 403', desktopDenied.statusCode === 403 && parse(desktopDenied).code === 'channel_forbidden', desktopDenied.body.slice(0, 140))
+
+    const filesDenied = await member.req('GET', `/api/files/${testResourceId}/list`)
+    check('member files list on non-granted channel → 403', filesDenied.statusCode === 403, `got ${filesDenied.statusCode}`)
+
+    // websocket channel denial happens before any connection attempt
+    const wsDenied = openWs(`/ws/desktop/${testResourceId}`, member)
+    await wsDenied.opened
+    const denyMsg = await wsDenied.json((m) => m.type === 'error', 6000, 'forbidden error')
+    check('non-granted desktop WebSocket → forbidden + 4403', denyMsg.code === 'forbidden' && (await waitFor(() => wsDenied.closeCode === 4403, 3000)) && wsDenied.closeCode === 4403, JSON.stringify({ code: denyMsg.code, close: wsDenied.closeCode }))
+
+    const updated = await admin.req('PATCH', `/api/access/grants/${testGrantId}`, { payload: { channels: ['shell', 'files'] } })
+    check('PATCH grant expands to shell + files', updated.statusCode === 200 && parse(updated).grant?.channels.length === 2)
+
+    const emptyChannels = await admin.req('PATCH', `/api/access/grants/${testGrantId}`, { payload: { channels: [] } })
+    check('grant with empty channels rejected → 400', emptyChannels.statusCode === 400, `got ${emptyChannels.statusCode}`)
+
+    const badChannel = await admin.req('POST', '/api/access/grants', {
+      payload: { resourceId: testResourceId, subjectType: 'user', subjectId: 'usr_zhou', channels: ['database'] },
+    })
+    check('grant with removed channel name rejected → 400', badChannel.statusCode === 400, `got ${badChannel.statusCode}`)
+
+    const allGrants = await admin.req('GET', '/api/access/grants')
+    check('GET /api/access/grants admin lists grants', allGrants.statusCode === 200 && parse(allGrants).grants.some((g: any) => g.id === testGrantId))
+
+    const revoked = await admin.req('DELETE', `/api/access/grants/${testGrantId}`)
+    check('DELETE grant succeeds', revoked.statusCode === 200 && parse(revoked).ok === true)
+    const afterRevoke = await member.req('GET', '/api/resources')
+    const revokedQa = parse(afterRevoke).resources.find((r: any) => r.id === testResourceId)
+    check('channels for QA resource become empty after revoke', !!revokedQa && revokedQa.access.channels.length === 0, JSON.stringify(revokedQa?.access))
+  }
+
+  // =========================================================================
+  section('6. Demo file manager (SFTP sandbox on res_web01)')
+  // =========================================================================
+  {
+    const list = await member.req('GET', '/api/files/res_web01/list')
+    const l = parse(list)
+    check('member lists demo SFTP root', list.statusCode === 200 && l.demo === true && l.protocol === 'sftp' && l.path === '/srv', list.body.slice(0, 180))
+    check('root contains seeded files', Array.isArray(l.entries) && l.entries.some((e: any) => e.name === 'README.md'))
+
+    const escape = await member.req('GET', '/api/files/res_web01/list?path=/etc')
+    check('SFTP path outside rootPath is rejected → 403', escape.statusCode === 403, `got ${escape.statusCode}`)
+
+    const mkdir = await member.req('POST', '/api/files/res_web01/mkdir', { payload: { path: '/srv/qa-dir' } })
+    check('mkdir /srv/qa-dir → 200', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir', mkdir.body.slice(0, 180))
+
+    const boundary = '----JumpBoundary' + Date.now()
+    const fileContent = 'jump-e2e-ok'
+    const multipartBody = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="qa-note.txt"\r\nContent-Type: text/plain\r\n\r\n`),
+      Buffer.from(fileContent, 'utf8'),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ])
+    const upload = await member.req('POST', '/api/files/res_web01/upload?path=/srv/qa-dir', {
+      payload: multipartBody,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    })
+    check('multipart upload qa-note.txt → 200', upload.statusCode === 200 && parse(upload).entry?.path === '/srv/qa-dir/qa-note.txt', upload.body.slice(0, 200))
+
+    const listing = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    check('uploaded file appears in listing', listing.statusCode === 200 && parse(listing).entries.some((e: any) => e.name === 'qa-note.txt' && e.size === fileContent.length))
+
+    const download = await member.req('GET', '/api/files/res_web01/download?path=/srv/qa-dir/qa-note.txt')
+    check('download returns exact file content', download.statusCode === 200 && download.body === fileContent, `status=${download.statusCode} body=${download.body.slice(0, 60)}`)
+
+    const inline = await member.req('GET', '/api/files/res_web01/download?path=/srv/qa-dir/qa-note.txt&inline=1')
+    check('inline download sets inline content-disposition', inline.statusCode === 200 && String(inline.headers['content-disposition']).startsWith('inline;'))
+
+    const rename = await member.req('POST', '/api/files/res_web01/rename', { payload: { from: '/srv/qa-dir/qa-note.txt', to: '/srv/qa-dir/moved.txt' } })
+    check('rename file → 200', rename.statusCode === 200 && parse(rename).ok === true, rename.body.slice(0, 160))
+
+    const afterRename = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    check('renamed file visible, old name gone', afterRename.statusCode === 200 && parse(afterRename).entries.some((e: any) => e.name === 'moved.txt') && !parse(afterRename).entries.some((e: any) => e.name === 'qa-note.txt'))
+
+    const del = await member.req('DELETE', '/api/files/res_web01?path=/srv/qa-dir')
+    check('delete directory recursively → 200', del.statusCode === 200 && parse(del).ok === true, del.body.slice(0, 160))
+    const afterDel = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    check('deleted directory → 404', afterDel.statusCode === 404)
+
+    // Seeded RustDesk-protocol resource in demo mode still uses the sandbox FS
+    const coreList = await member.req('GET', '/api/files/res_core01/list')
+    const cl = parse(coreList)
+    check('demo resource with RustDesk files uses built-in sandbox', coreList.statusCode === 200 && cl.demo === true && cl.protocol === 'rustdesk' && cl.path === '/opt/core', coreList.body.slice(0, 180))
+    check('sandbox root lists config.yml', cl.entries?.some((e: any) => e.name === 'config.yml'))
+  }
+
+  // =========================================================================
+  section('7. Demo desktop launch & demo terminal session')
+  // =========================================================================
+  {
+    const launch = await member.req('POST', '/api/connect/desktop/res_web01')
+    const l = parse(launch)
+    demoSessionId = l.sessionId || ''
+    check('member launches demo desktop on res_web01', launch.statusCode === 200 && l.mode === 'demo' && !!demoSessionId && l.demoProfile === 'ubuntu', launch.body.slice(0, 220))
+    check('demo launch carries protocol metadata only (no RustDesk config)', l.protocol === 'rustdesk' && l.protocolLabel === 'RustDesk' && !l.rustdesk && !JSON.stringify(l).includes('948271635'))
+
+    const sessions = await member.req('GET', '/api/sessions?limit=20')
+    const active = parse(sessions).sessions.find((s: any) => s.id === demoSessionId)
+    check('demo desktop session recorded active with channel=desktop', !!active && active.status === 'active' && active.channel === 'desktop' && active.demo === true, JSON.stringify(active)?.slice(0, 180))
+
+    // demo desktop socket must not try to bridge a real peer
+    const demoWs = openWs('/ws/desktop/res_web01', member)
+    await demoWs.opened
+    const dm = await demoWs.json((m) => m.type === 'error', 6000, 'demo_resource')
+    check('demo resource desktop WebSocket → demo_resource', dm.code === 'demo_resource', dm.message)
+
+    const demoT = openWs('/ws/terminal/res_web01', member)
+    await demoT.opened
+    const ready = await demoT.json((m) => m.type === 'ready', 8000, 'demo shell ready')
+    check('demo SSH terminal → ready(demo, ssh)', ready.demo === true && ready.protocol === 'ssh' && ready.hostLabel === 'prod-web-01', JSON.stringify(ready).slice(0, 180))
+    demoT.send({ type: 'input', data: b64('whoami\n') })
+    let shellOut = ''
+    await waitFor(() => {
+      for (const e of demoT.events) if (e.kind === 'text' && e.type === 'data') shellOut += fromB64(e.data)
+      return shellOut.includes('ops')
+    }, 5000)
+    check('demo shell echoes command output over WebSocket', shellOut.includes('ops') && shellOut.length > 20, JSON.stringify(shellOut.slice(-80)))
+    demoT.close()
+    await sleep(150)
+
+    // admin holds every channel even on a desktop-only server, but the missing channel is reported
+    const otherT = openWs('/ws/terminal/res_fin07', admin)
+    await otherT.opened
+    const noShell = await otherT.json((m) => m.type === 'error', 6000, 'channel_missing')
+    check('terminal WebSocket on desktop-only server → channel_missing', noShell.code === 'channel_missing' && (await waitFor(() => otherT.closeCode === 4400, 3000)), JSON.stringify({ code: noShell.code, close: otherT.closeCode }))
+
+    const stranger = await admin.req('POST', `/api/sessions/${demoSessionId}/end`)
+    check('admin can force-end a member session', stranger.statusCode === 200 && parse(stranger).ok === true)
+    const ended = parse(await member.req('GET', '/api/sessions?limit=20')).sessions.find((s: any) => s.id === demoSessionId)
+    check('ended session shows status=ended', !!ended && ended.status === 'ended' && !!ended.endedAt)
+
+    // Non-demo resources must use the WebSocket bridge, not the legacy HTTP launcher
+    const nonDemo = await admin.req('POST', '/api/resources', {
+      payload: {
+        type: 'server',
+        name: 'qa-rd-launcher-only',
+        config: { desktop: { protocol: 'rustdesk', rustdesk: { id: '600700800', mode: 'public' } } },
+      },
+    })
+    const nonDemoId = parse(nonDemo).resource?.id || ''
+    cleanupResourceIds.push(nonDemoId)
+    const nonDemoLaunch = await admin.req('POST', `/api/connect/desktop/${nonDemoId}`)
+    check('non-demo desktop HTTP launch → 400 desktop_use_websocket', nonDemoLaunch.statusCode === 400 && parse(nonDemoLaunch).code === 'desktop_use_websocket', nonDemoLaunch.body.slice(0, 160))
+  }
+
+  // =========================================================================
+  section('8. RustDesk protocol bridge (fake hbbs + hbbr + controlled peer)')
+  // =========================================================================
+  const fake = await startFakeRustDesk({ targetId: '555000111', password: RD_PASSWORD, hostname: 'fake-rustdesk-host', strictKey: true })
+  try {
+    // ---------------- resource setup ----------------
+    const bridgePayload = {
+      type: 'server',
+      name: 'qa-rd-bridge',
+      description: 'RustDesk 桥接自动化测试主机',
+      tags: ['QA', 'RustDesk'],
+      config: {
+        os: 'Ubuntu 24.04 LTS',
+        address: '127.0.0.1',
+        desktop: {
+          protocol: 'rustdesk',
+          rustdesk: {
+            id: fake.targetId,
+            mode: 'self',
+            server: `127.0.0.1:${fake.hbbsPort}`,
+            relay: `127.0.0.1:${fake.hbbrPort}`,
+            publicKey: fake.publicKey,
+          },
+        },
+        shell: { protocol: 'rustdesk' },
+        files: { protocol: 'rustdesk', rootPath: '/data', rustdesk: {} },
+      },
+      secrets: {
+        desktop: { slot: 'desktop', kind: 'password', value: RD_PASSWORD },
+      },
+    }
+    const bridgeCreated = await admin.req('POST', '/api/resources', { payload: bridgePayload })
+    bridgeId = parse(bridgeCreated).resource?.id || ''
+    cleanupResourceIds.push(bridgeId)
+    check('created RustDesk bridge test resource', bridgeCreated.statusCode === 200 && !!bridgeId, bridgeCreated.body.slice(0, 220))
+    check('bridge resource inherits desktop RustDesk config for shell/files', parse(bridgeCreated).resource?.config?.shell?.protocol === 'rustdesk' && parse(bridgeCreated).resource?.config?.files?.protocol === 'rustdesk' && parse(bridgeCreated).resource?.secretSlots?.length === 1)
+
+    check('bridge resource probe reaches fake hbbs', (await admin.req('POST', `/api/resources/${bridgeId}/test`)).statusCode === 200)
+
+    const grant = await admin.req('POST', '/api/access/grants', {
+      payload: { resourceId: bridgeId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop', 'shell', 'files'] },
+    })
+    check('granted member all three channels on bridge resource', grant.statusCode === 200)
+
+    // ---------------- no-leak baseline for members ----------------
+    const memberView = await member.req('GET', '/api/resources')
+    const leakNeedles = [fake.targetId, fake.publicKey, `127.0.0.1:${fake.hbbsPort}`, `127.0.0.1:${fake.hbbrPort}`, RD_PASSWORD, fake.targetId.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3')]
+    const leakedList = leakNeedles.filter((n) => memberView.body.includes(n))
+    check('member resource list leaks no RustDesk id/host/key/password', leakedList.length === 0, `leaked: ${leakedList.join(', ')}`)
+    const memberDetail = await member.req('GET', `/api/resources/${bridgeId}`)
+    const leakedDetail = leakNeedles.filter((n) => memberDetail.body.includes(n))
+    check('member resource detail leaks no RustDesk endpoint details', memberDetail.statusCode === 200 && leakedDetail.length === 0 && parse(memberDetail).resource.config === null, `leaked: ${leakedDetail.join(', ')}`)
+    const memberSessions = await member.req('GET', `/api/resources/${bridgeId}/sessions`)
+    check('resource session descriptors for members are redacted', memberSessions.statusCode === 200 && leakNeedles.every((n) => !memberSessions.body.includes(n)), memberSessions.body.slice(0, 200))
+
+    // ---------------- desktop bridge ----------------
+    {
+      const d = openWs(`/ws/desktop/${bridgeId}`, member)
+      await d.opened
+      const ready = await d.json((m) => m.type === 'ready', 20000, 'desktop ready')
+      check('desktop WS reaches ready through RustDesk rendezvous + relay + sodium handshake + login', ready.protocol === 'rustdesk' && ready.demo === false && !!ready.sessionId, JSON.stringify(ready).slice(0, 200))
+      check('bridge performed hbbs key exchange and punch-hole/relay request', fake.events.punchRequests.length >= 1 && fake.events.punchRequests[0].id === fake.targetId && fake.events.punchRequests[0].force_relay === true && fake.events.punchRequests[0].conn_type === 0, JSON.stringify(fake.events.punchRequests[0]))
+      check('rendezvous request carried configured licence key (Public Key)', fake.events.punchRequests[0].licence_key === fake.publicKey)
+      check('peer saw encrypted login as Linux desktop client', fake.events.loginRequests.length === 1 && fake.events.loginRequests[0].my_platform === 'Linux' && !!fake.events.loginRequests[0].option && !!Array.from(fake.events.loginRequests[0].password || []).length)
+
+      const ev1 = await d.binary(20000)
+      check('binary WS frame has u32 header + JSON + VP9 keyframe payload', ev1.header?.c === 'vp9' && ev1.header?.k === true && ev1.header?.p === 0 && ev1.header?.d === 0 && ev1.data.toString('utf8') === 'fake-vp9-keyframe', JSON.stringify({ header: ev1.header, data: ev1.data.toString().slice(0, 40) }))
+      check('streaming notification sent after first frame', !!d.events.find((e) => e.kind === 'text' && e.type === 'streaming'))
+
+      d.send({ type: 'ping', t: 4242 })
+      const pong = await d.json((m) => m.type === 'pong', 4000, 'pong')
+      check('ping → pong echoes timestamp', pong.t === 4242)
+
+      const frameIdx = d.events.length
+      d.send({ type: 'mouse', mask: 0, x: 500, y: 400, modifiers: [] })
+      d.send({ type: 'mouse', mask: 9, x: 510, y: 410, modifiers: [] })
+      d.send({ type: 'key', down: true, key: { chr: 65 }, modifiers: [29] })
+      d.send({ type: 'key', down: false, key: { controlKey: 8 }, modifiers: [] })
+      d.send({ type: 'refresh' })
+      d.send({ type: 'mouse', mask: 3, x: -30, y: -120, modifiers: [] })
+
+      await waitFor(() => fake.events.desktopMessages.some((m) => m.mouse_event?.mask === 9) && fake.events.desktopMessages.some((m) => m.key_event?.chr === 65), 8000)
+      await waitFor(() => fake.events.refreshes >= 1, 5000)
+      const mouseDown = fake.events.desktopMessages.find((m) => m.mouse_event?.mask === 9)
+      check('mouse events forwarded as RustDesk MouseEvent (mask/buttons/x/y)', mouseDown?.mouse_event?.x === 510 && mouseDown?.mouse_event?.y === 410, JSON.stringify(mouseDown).slice(0, 200))
+      const moveEv = fake.events.desktopMessages.find((m) => m.mouse_event?.mask === 0)
+      check('mouse move forwarded with mask=0 coordinates', moveEv?.mouse_event?.x === 500 && moveEv?.mouse_event?.y === 400)
+      const wheelEv = fake.events.desktopMessages.find((m) => m.mouse_event?.mask === 3)
+      check('wheel events forwarded with negative deltas', wheelEv?.mouse_event?.x === -30 && wheelEv?.mouse_event?.y === -120)
+      const keyDown = fake.events.desktopMessages.find((m) => m.key_event?.chr === 65 && m.key_event?.down === true)
+      check('key event forwarded in Legacy mode with modifiers', keyDown?.key_event?.mode === 0 && JSON.stringify(keyDown?.key_event?.modifiers || []) === '[29]', JSON.stringify(keyDown).slice(0, 200))
+      const ctrl = fake.events.desktopMessages.find((m) => m.key_event?.control_key === 8 && m.key_event?.down === false)
+      check('special keys forwarded via control_key', ctrl?.key_event?.control_key === 8, JSON.stringify(ctrl).slice(0, 200))
+      check('broken TestDelay probe echoed back by bridge', await waitFor(() => fake.events.testDelayEchoes >= 1, 5000) && fake.events.testDelayEchoes >= 1)
+      check('refresh request triggered keyframe refresh on peer', fake.events.refreshes >= 1)
+      const delta = await d.nextBinary(frameIdx, 8000)
+      check('peer delta video frame relayed to browser (key=false)', delta.header?.c === 'vp9' && delta.header?.k === false && delta.data.toString('utf8') === 'fake-vp9-delta', JSON.stringify(delta.header))
+
+      const textBlob = JSON.stringify(d.textMessages())
+      const wsLeaks = leakNeedles.filter((n) => textBlob.includes(n))
+      check('desktop WS screens contain no RustDesk endpoint/password leaks', wsLeaks.length === 0, `leaked: ${wsLeaks.join(', ')}`)
+      check('desktop WS screens do not include raw peer error strings', !textBlob.includes('Wrong password') && !textBlob.includes('HELLO'))
+
+      d.send({ type: 'close' })
+      const closedMsg = await d.json((m) => m.type === 'closed' || m.type === 'error', 8000, 'closed').catch(() => null)
+      check('close request ends bridge session and notifies browser', !!closedMsg && closedMsg.type === 'closed', JSON.stringify(closedMsg))
+      await waitFor(() => d.closeCode === 1000, 4000)
+      const ending = parse(await member.req('GET', '/api/sessions?limit=30')).sessions.find((s: any) => s.id === ready.sessionId)
+      check('desktop bridge session marked ended after close', !!ending && ending.status === 'ended' && ending.channel === 'desktop' && ending.protocol === 'rustdesk', JSON.stringify(ending)?.slice(0, 200))
+    }
+
+    // ---------------- wrong password → auth error, no detail leak ----------
+    {
+      const wrongCreated = await admin.req('POST', '/api/resources', {
+        payload: {
+          ...bridgePayload,
+          name: 'qa-rd-wrong-pass',
+          secrets: { desktop: { slot: 'desktop', kind: 'password', value: 'definitely-wrong-password' } },
+        },
+      })
+      wrongPassId = parse(wrongCreated).resource?.id || ''
+      cleanupResourceIds.push(wrongPassId)
+      await admin.req('POST', '/api/access/grants', { payload: { resourceId: wrongPassId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
+      const w = openWs(`/ws/desktop/${wrongPassId}`, member)
+      await w.opened
+      const err = await w.json((m) => m.type === 'error', 20000, 'auth error')
+      check('wrong RustDesk password surfaces mapped auth error', err.code === 'auth' && /密码/.test(err.message), JSON.stringify(err))
+      check('auth error never exposes peer id, host, key or password', leakNeedles.every((n) => !JSON.stringify(w.textMessages()).includes(n)) && !JSON.stringify(err).includes('definitely-wrong-password'))
+      await waitFor(() => w.closeCode === 1011, 4000)
+      check('auth failure closes desktop socket with 1011', w.closeCode === 1011)
+    }
+
+    // ---------------- mismatched Public Key → handshake_failed ---------------
+    {
+      const badKeyValue = randomBytes(32).toString('base64')
+      const badCreated = await admin.req('POST', '/api/resources', {
+        payload: {
+          ...bridgePayload,
+          name: 'qa-rd-bad-key',
+          config: {
+            ...bridgePayload.config,
+            desktop: { protocol: 'rustdesk', rustdesk: { ...bridgePayload.config.desktop.rustdesk, publicKey: badKeyValue } },
+            shell: undefined,
+            files: undefined,
+          },
+          secrets: { desktop: { slot: 'desktop', kind: 'password', value: RD_PASSWORD } },
+        },
+      })
+      badKeyId = parse(badCreated).resource?.id || ''
+      cleanupResourceIds.push(badKeyId)
+      await admin.req('POST', '/api/access/grants', { payload: { resourceId: badKeyId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
+      const b = openWs(`/ws/desktop/${badKeyId}`, member)
+      await b.opened
+      const err = await b.json((m) => m.type === 'error', 20000, 'handshake error')
+      check('mismatched Public Key fails server handshake → handshake_failed', err.code === 'handshake_failed' && /Public Key|公钥/.test(err.message), JSON.stringify(err))
+      check('handshake error leaks neither key nor host', !JSON.stringify(b.textMessages()).includes(badKeyValue) && !JSON.stringify(b.textMessages()).includes(String(fake.hbbsPort)))
+      await waitFor(() => b.closeCode === 1011, 4000)
+    }
+
+    // ---------------- RustDesk terminal bridge (inherit desktop config) ------
+    {
+      const t = openWs(`/ws/terminal/${bridgeId}`, member)
+      await t.opened
+      const ready = await t.json((m) => m.type === 'ready', 20000, 'rustdesk terminal ready')
+      check('RustDesk terminal bridge reaches ready with sanitized peer info', ready.protocol === 'rustdesk' && ready.demo === false && ready.host === 'fake-rustdesk-host' && ready.username === 'ops', JSON.stringify(ready).slice(0, 200))
+      check('terminal login used RustDesk terminal channel (conn_type=5)', fake.events.punchRequests.some((p) => p.conn_type === 5) && fake.events.loginRequests.some((l) => !!l.terminal), JSON.stringify(fake.events.loginRequests.at(-1)?.terminal || null))
+      const open = fake.events.terminalActions.find((a: any) => a.open)
+      check('bridge opened RustDesk terminal (rows/cols)', open?.open?.rows === 32 && open?.open?.cols === 120, JSON.stringify(open)?.slice(0, 120))
+
+      let out = ''
+      const collect = () => {
+        for (const e of t.events) if (e.kind === 'text' && e.type === 'data') out += fromB64(e.data)
+      }
+      await waitFor(() => {
+        collect()
+        return out.includes('fake-shell$')
+      }, 6000)
+      check('terminal initial prompt data relayed', out.includes('fake-shell$'))
+
+      t.send({ type: 'input', data: b64('ls -la\n') })
+      await waitFor(() => {
+        collect()
+        return out.includes('echo:ls -la')
+      }, 8000)
+      check('terminal input relayed and zstd-compressed peer output decompressed', out.includes('echo:ls -la'), JSON.stringify(out.slice(-80)))
+
+      t.send({ type: 'resize', cols: 100, rows: 30 })
+      await waitFor(() => {
+        collect()
+        return out.includes('[resize 30x100]')
+      }, 6000)
+      check('terminal resize forwarded to RustDesk ResizeTerminal', out.includes('[resize 30x100]') && fake.events.terminalActions.some((a: any) => a.resize?.rows === 30 && a.resize?.cols === 100))
+
+      const termText = JSON.stringify(t.textMessages())
+      check('terminal WS screens leak no RustDesk endpoint/password', leakNeedles.filter((n) => termText.includes(n)).length === 0)
+      t.close()
+      await sleep(250)
+      const termSession = parse(await member.req('GET', '/api/sessions?limit=20')).sessions.find((s: any) => s.id === ready.sessionId)
+      check('RustDesk terminal session recorded with protocol=rustdesk', !!termSession && termSession.protocol === 'rustdesk' && termSession.channel === 'shell' && termSession.status === 'ended', JSON.stringify(termSession)?.slice(0, 200))
+    }
+
+    // ---------------- RustDesk file transfer bridge (inherit desktop config) -
+    {
+      const base = `/api/files/${bridgeId}`
+      const list = await member.req('GET', `${base}/list`)
+      const l = parse(list)
+      check('RustDesk files list default root /data via bridge', list.statusCode === 200 && l.protocol === 'rustdesk' && l.demo === false && l.path === '/data', list.body.slice(0, 220))
+      check('listing maps FileEntry types (dir/file + size)', l.entries?.some((e: any) => e.name === 'docs' && e.type === 'dir') && l.entries?.some((e: any) => e.name === 'hello.txt' && e.type === 'file' && e.size === 24), JSON.stringify(l.entries)?.slice(0, 220))
+      check('file transfer login used RustDesk file_transfer channel (conn_type=1)', fake.events.punchRequests.some((p) => p.conn_type === 1) && fake.events.loginRequests.some((x) => !!x.file_transfer))
+
+      const docs = parse(await member.req('GET', `${base}/list?path=/data/docs`))
+      check('nested directory listing works', docs.entries?.some((e: any) => e.name === 'readme.md' && e.size === 9), JSON.stringify(docs.entries))
+
+      const escape = await member.req('GET', `${base}/list?path=/etc`)
+      check('RustDesk virtual path escaping root is rejected → 403', escape.statusCode === 403, `got ${escape.statusCode}`)
+
+      const dl = await member.req('GET', `${base}/download?path=/data/hello.txt`)
+      check('download relays full file content', dl.statusCode === 200 && dl.body === 'hello from fake rustdesk', `status=${dl.statusCode} body=${dl.body.slice(0, 60)}`)
+      const dlInline = await member.req('GET', `${base}/download?path=/data/hello.txt&inline=1`)
+      check('inline download supported via bridge', dlInline.statusCode === 200 && String(dlInline.headers['content-disposition']).startsWith('inline;'))
+
+      const missing = await member.req('GET', `${base}/download?path=/data/nope.txt`)
+      check('missing remote file maps to 404', missing.statusCode === 404 && parse(missing).code === 'files_not_found', missing.body.slice(0, 140))
+
+      const mkdir = await member.req('POST', `${base}/mkdir`, { payload: { path: '/data/qa-rd-dir' } })
+      check('mkdir over RustDesk FileAction.create', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir' && parse(mkdir).entry?.path === '/data/qa-rd-dir', mkdir.body.slice(0, 180))
+      check('mkdir actually created a directory on the peer', fake.fs.get('/data/qa-rd-dir')?.type === 'dir')
+
+      // upload (small file) — exercises receive + digest + block + done handshake
+      const boundary = '----JumpRdBoundary' + Date.now()
+      const content = 'rustdesk-upload-ok'
+      const mp = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\nContent-Type: text/plain\r\n\r\n`),
+        Buffer.from(content, 'utf8'),
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ])
+      const up = await member.req('POST', `${base}/upload?path=/data/qa-rd-dir`, {
+        payload: mp,
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      })
+      check('upload to RustDesk peer → 200 entry', up.statusCode === 200 && parse(up).entry?.path === '/data/qa-rd-dir/note.txt' && parse(up).entry?.size === content.length, up.body.slice(0, 220))
+      check('uploaded bytes stored on fake peer filesystem', fake.fs.get('/data/qa-rd-dir/note.txt')?.data?.toString('utf8') === content, JSON.stringify(fake.fs.get('/data/qa-rd-dir/note.txt')?.data?.toString('utf8')))
+
+      const afterUp = parse(await member.req('GET', `${base}/list?path=/data/qa-rd-dir`))
+      check('uploaded file visible in remote listing', afterUp.entries?.some((e: any) => e.name === 'note.txt' && e.size === content.length))
+
+      const dlUp = await member.req('GET', `${base}/download?path=/data/qa-rd-dir/note.txt`)
+      check('download round-trips uploaded content exactly', dlUp.statusCode === 200 && dlUp.body === content, dlUp.body.slice(0, 80))
+
+      // multi-block upload (> 64KB) to exercise block chunking in both directions
+      const bigText = 'J'.repeat(70000) + '-tail'
+      const bigBoundary = '----JumpRdBoundaryBig' + Date.now()
+      const bigBody = Buffer.concat([
+        Buffer.from(`--${bigBoundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+        Buffer.from(bigText, 'utf8'),
+        Buffer.from(`\r\n--${bigBoundary}--\r\n`),
+      ])
+      const bigUp = await member.req('POST', `${base}/upload?path=/data/qa-rd-dir`, {
+        payload: bigBody,
+        headers: { 'content-type': `multipart/form-data; boundary=${bigBoundary}` },
+      })
+      check('multi-block upload (>64KB) succeeds', bigUp.statusCode === 200 && parse(bigUp).entry?.size === bigText.length, bigUp.body.slice(0, 200))
+      const bigDl = await member.req('GET', `${base}/download?path=/data/qa-rd-dir/big.bin`)
+      check('multi-block download reconstructs file exactly', bigDl.statusCode === 200 && bigDl.body === bigText, `status=${bigDl.statusCode} len=${bigDl.body.length}`)
+
+      const rename = await member.req('POST', `${base}/rename`, { payload: { from: '/data/qa-rd-dir/note.txt', to: '/data/qa-rd-dir/renamed.txt' } })
+      check('same-directory rename over FileAction.rename', rename.statusCode === 200 && parse(rename).ok === true && fake.fs.has('/data/qa-rd-dir/renamed.txt') && !fake.fs.has('/data/qa-rd-dir/note.txt'), rename.body.slice(0, 160))
+
+      const move = await member.req('POST', `${base}/rename`, { payload: { from: '/data/qa-rd-dir/renamed.txt', to: '/data/moved.txt' } })
+      check('cross-directory move rejected with files_move_unsupported', move.statusCode === 400 && parse(move).code === 'files_move_unsupported', move.body.slice(0, 160))
+
+      const delFile = await member.req('DELETE', `${base}?path=/data/qa-rd-dir/renamed.txt`)
+      check('delete remote file → 200', delFile.statusCode === 200 && parse(delFile).ok === true && !fake.fs.has('/data/qa-rd-dir/renamed.txt'), delFile.body.slice(0, 160))
+      const delBig = await member.req('DELETE', `${base}?path=/data/qa-rd-dir/big.bin`)
+      const delDir = await member.req('DELETE', `${base}?path=/data/qa-rd-dir`)
+      check('delete remote empty directory → 200', delBig.statusCode === 200 && delDir.statusCode === 200 && !fake.fs.has('/data/qa-rd-dir'), delDir.body.slice(0, 160))
+
+      const fileText = JSON.stringify(fake.events.fileActions.filter((a) => ['read_dir', 'create', 'rename', 'remove_file', 'remove_dir', 'receive', 'send'].includes(a.action)).map((a) => a.action))
+      check('file bridge issued expected RustDesk FileActions', /read_dir/.test(fileText) && /create/.test(fileText) && /receive/.test(fileText) && /send/.test(fileText) && /rename/.test(fileText) && /remove_file/.test(fileText) && /remove_dir/.test(fileText), fileText)
+
+      // audit records for files activity should not contain connection secrets
+      const filesAudit = await admin.req('GET', '/api/audit?category=session&limit=80')
+      check('file operations are audited', /files\.upload|files\.download|files\.mkdir/.test(filesAudit.body) && !filesAudit.body.includes(fake.publicKey) && !filesAudit.body.includes(RD_PASSWORD))
+    }
+
+    // ---------------- bridge session audit ----------------
+    {
+      const audit = await admin.req('GET', '/api/audit?category=session&limit=120')
+      const a = parse(audit)
+      check('desktop + shell start actions recorded in audit log', a.items.some((i: any) => i.action === 'session.desktop.start') && a.items.some((i: any) => i.action === 'session.shell.start'))
+      check('audit trail never stores RustDesk endpoint details or bridge password', !audit.body.includes(fake.publicKey) && !audit.body.includes(RD_PASSWORD) && !audit.body.includes(`127.0.0.1:${fake.hbbsPort}`))
+    }
+  } finally {
+    await fake.stop()
+  }
+
+  // =========================================================================
+  section('9. RustDesk direct mode, direct-punch response & relay fallback')
+  // =========================================================================
+  {
+    // ---------------- A. Direct mode: plain TCP straight to the host's direct-access port ----------------
+    const fakeDirect = await startFakeRustDesk({ targetId: '333444555', password: 'Direct-Pass-1!', hostname: 'fake-direct-host' })
+    try {
+      const noHost = await admin.req('POST', '/api/resources', {
+        payload: { type: 'server', name: 'qa-direct-nohost', config: { desktop: { protocol: 'rustdesk', rustdesk: { mode: 'direct' } } } },
+      })
+      check('direct mode without directHost rejected → 400', noHost.statusCode === 400, noHost.body.slice(0, 140))
+
+      const badPort = await admin.req('POST', '/api/resources', {
+        payload: { type: 'server', name: 'qa-direct-badport', config: { desktop: { protocol: 'rustdesk', rustdesk: { mode: 'direct', directHost: '127.0.0.1', directPort: 70000 } } } },
+      })
+      check('direct mode with invalid port rejected → 400', badPort.statusCode === 400, badPort.body.slice(0, 140))
+
+      const directPayload = {
+        type: 'server',
+        name: 'qa-rd-direct',
+        description: '直连模式测试',
+        tags: ['QA'],
+        config: {
+          desktop: { protocol: 'rustdesk', rustdesk: { mode: 'direct', directHost: '127.0.0.1', directPort: fakeDirect.directPort } },
+          shell: { protocol: 'rustdesk' },
+          files: { protocol: 'rustdesk', rootPath: '/data' },
+        },
+        secrets: { desktop: { slot: 'desktop', kind: 'password', value: 'Direct-Pass-1!' } },
+      }
+      const created = await admin.req('POST', '/api/resources', { payload: directPayload })
+      const directId = parse(created).resource?.id || ''
+      cleanupResourceIds.push(directId)
+      const dcfg = parse(created).resource?.config
+      check('direct mode resource accepted without RustDesk ID', created.statusCode === 200 && dcfg?.desktop?.rustdesk?.mode === 'direct' && dcfg?.desktop?.rustdesk?.directHost === '127.0.0.1' && dcfg?.desktop?.rustdesk?.directPort === fakeDirect.directPort && !dcfg?.desktop?.rustdesk?.id, created.body.slice(0, 240))
+      check('direct resource probe checks direct-access host:port', (await admin.req('POST', `/api/resources/${directId}/test`)).statusCode === 200)
+
+      const grant = await admin.req('POST', '/api/access/grants', { payload: { resourceId: directId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop', 'shell', 'files'] } })
+      check('granted member direct-mode resource', grant.statusCode === 200)
+
+      const directLeaks = [String(fakeDirect.directPort), 'Direct-Pass-1!', '127.0.0.1:']
+      const memberList = await member.req('GET', '/api/resources')
+      check('member list hides direct address/port/password', directLeaks.every((x) => !memberList.body.includes(x)), memberList.body.slice(0, 200))
+      const memberDetail = await member.req('GET', `/api/resources/${directId}`)
+      check('member detail hides direct address/port/password', memberDetail.statusCode === 200 && directLeaks.every((x) => !memberDetail.body.includes(x)) && parse(memberDetail).resource.config === null, `leaked: ${directLeaks.filter((x) => memberDetail.body.includes(x)).join(',')}`)
+
+      // desktop over direct TCP
+      const d = openWs(`/ws/desktop/${directId}`, member)
+      await d.opened
+      const ready = await d.json((m) => m.type === 'ready', 15000, 'direct desktop ready')
+      check('direct-mode desktop reaches ready over plain TCP', ready.protocol === 'rustdesk' && ready.demo === false && !!ready.sessionId, JSON.stringify(ready).slice(0, 200))
+      check('direct mode skipped rendezvous / relay entirely', fakeDirect.events.punchRequests.length === 0 && fakeDirect.events.relayCount === 0)
+      check('direct login sent IP as username (no rendezvous ID)', fakeDirect.events.directLoginRequests.length === 1 && fakeDirect.events.directLoginRequests[0].username === '127.0.0.1' && fakeDirect.events.directLoginRequests[0].my_platform === 'Linux' && Array.from(fakeDirect.events.directLoginRequests[0].password || []).length === 32, JSON.stringify({ u: fakeDirect.events.directLoginRequests[0]?.username, p: fakeDirect.events.directLoginRequests[0]?.password?.length }))
+      const ev1 = await d.binary(10000)
+      check('direct-mode video frame relayed to browser', ev1.header?.c === 'vp9' && ev1.header?.k === true && ev1.data.toString('utf8') === 'fake-vp9-keyframe', JSON.stringify(ev1.header))
+      d.send({ type: 'mouse', mask: 9, x: 640, y: 480, modifiers: [] })
+      await waitFor(() => fakeDirect.events.desktopMessages.some((m) => m.mouse_event?.mask === 9), 6000)
+      const mouse = fakeDirect.events.desktopMessages.find((m) => m.mouse_event?.mask === 9)
+      check('direct-mode mouse input reaches host', mouse?.mouse_event?.x === 640 && mouse?.mouse_event?.y === 480)
+      await waitFor(() => fakeDirect.events.testDelayEchoes >= 1, 5000)
+      check('direct-mode TestDelay probe echoed', fakeDirect.events.testDelayEchoes >= 1)
+      const dText = JSON.stringify(d.textMessages())
+      check('direct-mode WS screens leak no address/port/password', directLeaks.every((x) => !dText.includes(x)))
+      d.send({ type: 'close' })
+      await d.json((m) => m.type === 'closed' || m.type === 'error', 6000, 'direct closed').catch(() => null)
+      d.close()
+
+      // terminal + files over the same direct resource (inherit desktop direct config)
+      const t = openWs(`/ws/terminal/${directId}`, member)
+      await t.opened
+      const tReady = await t.json((m) => m.type === 'ready', 15000, 'direct terminal ready')
+      check('terminal inherits direct-mode config', tReady.protocol === 'rustdesk' && tReady.host === 'fake-direct-host', JSON.stringify(tReady).slice(0, 160))
+      t.send({ type: 'input', data: b64('id\n') })
+      let out = ''
+      await waitFor(() => {
+        for (const e of t.events) if (e.kind === 'text' && e.type === 'data') out += fromB64(e.data)
+        return out.includes('echo:id')
+      }, 6000)
+      check('direct-mode terminal relays input/output', out.includes('echo:id'))
+      check('direct terminal login used terminal channel union', fakeDirect.events.directLoginRequests.some((l) => !!l.terminal))
+      t.close()
+      await sleep(200)
+
+      const fl = await member.req('GET', `/api/files/${directId}/list`)
+      const flb = parse(fl)
+      check('direct-mode file listing works', fl.statusCode === 200 && flb.protocol === 'rustdesk' && flb.path === '/data' && flb.entries?.some((e: any) => e.name === 'hello.txt'), fl.body.slice(0, 200))
+      const fdl = await member.req('GET', `/api/files/${directId}/download?path=/data/hello.txt`)
+      check('direct-mode file download works', fdl.statusCode === 200 && fdl.body === 'hello from fake rustdesk', fdl.body.slice(0, 60))
+      check('direct file login used file_transfer union', fakeDirect.events.directLoginRequests.some((l) => !!l.file_transfer))
+    } finally {
+      await fakeDirect.stop()
+    }
+
+    // ---------------- B. PunchHoleResponse with peer address → bridge connects directly (was error before) ----
+    const fakePunch = await startFakeRustDesk({ targetId: '666777888', password: 'Punch-Pass-2!', hostname: 'fake-punch-host', punchBehavior: 'punch' })
+    try {
+      const created = await admin.req('POST', '/api/resources', {
+        payload: {
+          type: 'server',
+          name: 'qa-rd-punch-direct',
+          config: {
+            desktop: {
+              protocol: 'rustdesk',
+              rustdesk: { id: fakePunch.targetId, mode: 'self', server: `127.0.0.1:${fakePunch.hbbsPort}`, relay: `127.0.0.1:${fakePunch.hbbrPort}`, publicKey: fakePunch.publicKey },
+            },
+          },
+          secrets: { desktop: { slot: 'desktop', kind: 'password', value: 'Punch-Pass-2!' } },
+        },
+      })
+      const punchId = parse(created).resource?.id || ''
+      cleanupResourceIds.push(punchId)
+      await admin.req('POST', '/api/access/grants', { payload: { resourceId: punchId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
+
+      const p = openWs(`/ws/desktop/${punchId}`, member)
+      await p.opened
+      const ready = await p.json((m) => m.type === 'ready', 20000, 'punch direct ready')
+      check('PunchHoleResponse with peer address handled: direct TCP punch succeeds', ready.protocol === 'rustdesk', JSON.stringify(ready).slice(0, 160))
+      check('peer opened a direct-punch listener and bridge connected to it', fakePunch.events.punchDirectConnects >= 1 && fakePunch.events.requestRelayRequests.length === 0, JSON.stringify({ connects: fakePunch.events.punchDirectConnects, fallback: fakePunch.events.requestRelayRequests.length }))
+      const frame = await p.binary(10000)
+      check('video frames flow over the direct-punch link (sodium encrypted)', frame.header?.c === 'vp9' && frame.header?.k === true)
+      p.send({ type: 'key', down: true, key: { chr: 66 }, modifiers: [] })
+      await waitFor(() => fakePunch.events.desktopMessages.some((m) => m.key_event?.chr === 66), 6000)
+      check('key input forwarded over direct-punch link', fakePunch.events.desktopMessages.some((m) => m.key_event?.chr === 66 && m.key_event?.down === true))
+      p.send({ type: 'close' })
+      await p.json((m) => m.type === 'closed' || m.type === 'error', 6000, 'punch closed').catch(() => null)
+      p.close()
+      await sleep(150)
+    } finally {
+      await fakePunch.stop()
+    }
+
+    // ---------------- C. Direct-punch address unreachable → fall back to RequestRelay ---------------------
+    const fakeFb = await startFakeRustDesk({ targetId: '999000111', password: 'Fallback-Pass-3!', hostname: 'fake-fallback-host', punchBehavior: 'punch_unreachable' })
+    try {
+      const created = await admin.req('POST', '/api/resources', {
+        payload: {
+          type: 'server',
+          name: 'qa-rd-punch-fallback',
+          config: {
+            desktop: {
+              protocol: 'rustdesk',
+              rustdesk: { id: fakeFb.targetId, mode: 'self', server: `127.0.0.1:${fakeFb.hbbsPort}`, relay: `127.0.0.1:${fakeFb.hbbrPort}`, publicKey: fakeFb.publicKey },
+            },
+          },
+          secrets: { desktop: { slot: 'desktop', kind: 'password', value: 'Fallback-Pass-3!' } },
+        },
+      })
+      const fbId = parse(created).resource?.id || ''
+      cleanupResourceIds.push(fbId)
+      await admin.req('POST', '/api/access/grants', { payload: { resourceId: fbId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
+
+      const f = openWs(`/ws/desktop/${fbId}`, member)
+      await f.opened
+      const ready = await f.json((m) => m.type === 'ready', 25000, 'fallback ready')
+      check('unreachable punch address triggers RequestRelay fallback', ready.protocol === 'rustdesk' && fakeFb.events.requestRelayRequests.length >= 1, JSON.stringify({ fallback: fakeFb.events.requestRelayRequests.length, ready }).slice(0, 240))
+      const req0 = fakeFb.events.requestRelayRequests[0]
+      check('RequestRelay carries target id, relay_server and secure=true', req0?.id === fakeFb.targetId && typeof req0?.relay_server === 'string' && req0.relay_server.includes('127.0.0.1') && req0?.secure === true, JSON.stringify(req0).slice(0, 200))
+      const frame = await f.binary(10000)
+      check('relay fallback delivers video frames', frame.header?.c === 'vp9' && frame.data.toString('utf8') === 'fake-vp9-keyframe')
+      f.send({ type: 'mouse', mask: 9, x: 10, y: 20, modifiers: [] })
+      await waitFor(() => fakeFb.events.desktopMessages.some((m) => m.mouse_event?.mask === 9), 6000)
+      check('relay fallback link carries input events', fakeFb.events.desktopMessages.some((m) => m.mouse_event?.mask === 9))
+      f.send({ type: 'close' })
+      await f.json((m) => m.type === 'closed' || m.type === 'error', 6000, 'fallback closed').catch(() => null)
+      f.close()
+      await sleep(150)
+    } finally {
+      await fakeFb.stop()
+    }
+  }
+
+  // =========================================================================
+  section('10. Organization: members, groups, invites')
+  // =========================================================================
+  {
+    const users = await admin.req('GET', '/api/users')
+    const u = parse(users)
+    check('GET /api/users lists seeded members with passkey counts', users.statusCode === 200 && u.users.length >= 4 && u.users.some((x: any) => x.id === 'usr_chen' && typeof x.passkeyCount === 'number'))
+    check('user DTOs never include credential material', !users.body.includes('demo-rustdesk') && !users.body.toLowerCase().includes('publickey'))
+
+    const groupCreate = await admin.req('POST', '/api/groups', { payload: { name: 'QA 测试组', description: '自动化测试', color: 'cyan' } })
+    const grp = parse(groupCreate).group || parse(groupCreate)
+    const grpId = grp.id
+    check('POST /api/groups creates group', groupCreate.statusCode === 200 && !!grpId, groupCreate.body.slice(0, 180))
+
+    const addMembers = await admin.req('PUT', `/api/groups/${grpId}/members`, { payload: { userIds: ['usr_zhou'] } })
+    check('PUT group members adds usr_zhou', addMembers.statusCode === 200 && parse(addMembers).group?.memberCount === 1, addMembers.body.slice(0, 160))
+
+    const groups = parse(await admin.req('GET', '/api/groups')).groups
+    const found = groups.find((g: any) => g.id === grpId)
+    check('group lists member after update', found?.memberCount === 1 && found?.members?.[0]?.id === 'usr_zhou', JSON.stringify(found)?.slice(0, 200))
+
+    const patchGroup = await admin.req('PATCH', `/api/groups/${grpId}`, { payload: { name: 'QA 测试组（改）' } })
+    check('PATCH group renames it', patchGroup.statusCode === 200 && parse(patchGroup).group?.name === 'QA 测试组（改）')
+
+    const invite = await admin.req('POST', '/api/invites', { payload: { email: 'qa-invite@example.com', name: '测试受邀人', role: 'member', groupIds: [grpId], expiresInDays: 3 } })
+    const inv = parse(invite)
+    check('POST /api/invites returns one-time link', invite.statusCode === 200 && typeof inv.url === 'string' && inv.url.includes('/invite/') && !!inv.invite?.token, invite.body.slice(0, 220))
+
+    const publicInvite = await anon.req('GET', `/api/invites/${inv.invite.token}`)
+    const pi = parse(publicInvite)
+    check('public invite lookup exposes safe info only', publicInvite.statusCode === 200 && pi.name === '测试受邀人' && pi.email === 'qa-invite@example.com' && !!pi.workspaceName)
+    check('public invite does not leak creator/token secrets', !publicInvite.body.includes('password') && !publicInvite.body.includes('jump_session'))
+
+    const registerOptions = await anon.req('POST', `/api/invites/${inv.invite.token}/register/options`, { payload: {} })
+    check('invite registration only offers passkey options', registerOptions.statusCode === 200 && !!parse(registerOptions).options?.challenge && !('password' in parse(registerOptions)))
+
+    const dupInvite = await admin.req('POST', '/api/invites', { payload: { email: 'qa-invite@example.com', name: '重复邀请' } })
+    check('duplicate pending invite rejected → 409', dupInvite.statusCode === 409, `got ${dupInvite.statusCode}`)
+
+    const revokeInvite = await admin.req('DELETE', `/api/invites/${inv.invite.id}`)
+    check('DELETE /api/invites/:id revokes invite', revokeInvite.statusCode === 200 && parse(revokeInvite).ok === true)
+    const usedInvite = await anon.req('GET', `/api/invites/${inv.invite.token}`)
+    check('revoked invite lookup no longer succeeds', usedInvite.statusCode >= 400, `got ${usedInvite.statusCode}`)
+
+    const delGroup = await admin.req('DELETE', `/api/groups/${grpId}`)
+    check('DELETE group succeeds', delGroup.statusCode === 200 && parse(delGroup).ok === true)
+  }
+
+  // =========================================================================
+  section('11. Settings, audit trail & session cookie lifecycle')
+  // =========================================================================
+  {
+    const get = await admin.req('GET', '/api/settings')
+    const s = parse(get)
+    check('GET /api/settings returns admin settings', get.statusCode === 200 && s.passkeyOnly === true && s.vault?.algorithm === 'AES-256-GCM', get.body.slice(0, 200))
+    check('vault status reports encrypted secrets', s.vault.secrets > 0 && s.vault.encrypted === true)
+    check('settings describes RustDesk backend bridge (JUMP_RELAY)', s.rustdeskBridge?.transport === 'JUMP_RELAY' && s.rustdeskBridge.videoCodecs.includes('VP9') && typeof s.version === 'string')
+    check('session TTL days exposed', typeof s.sessionTtlDays === 'number' && s.sessionTtlDays > 0)
+    check('removed settings keys are gone', !('desktopUrlTemplate' in s) && !('rustdeskWebClientUrl' in s) && !('rustdeskAllowPasswordReveal' in s), Object.keys(s).join(','))
+
+    const badName = await admin.req('PATCH', '/api/settings', { payload: { workspaceName: '   ' } })
+    check('empty workspace name rejected → 400', badName.statusCode === 400)
+
+    const ignored = await admin.req('PATCH', '/api/settings', { payload: { desktopUrlTemplate: 'https://anything.example/' } })
+    check('unknown legacy settings keys ignored safely', ignored.statusCode === 200)
+
+    const okName = await admin.req('PATCH', '/api/settings', { payload: { workspaceName: 'QA 工作空间' } })
+    check('PATCH workspace name succeeds', okName.statusCode === 200)
+    const meta = parse(await admin.req('GET', '/api/meta'))
+    check('meta reflects new workspace name', meta.workspaceName === 'QA 工作空间')
+
+    const audit = await admin.req('GET', '/api/audit?limit=10')
+    const a = parse(audit)
+    check('GET /api/audit returns paged entries', audit.statusCode === 200 && Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 10 && a.total >= a.items.length)
+    check('audit entries contain actor/action/category/status/ip', a.items.every((i: any) => i.actorName !== undefined && i.action && i.category && i.status && i.ip !== undefined))
+
+    const filtered = parse(await admin.req('GET', '/api/audit?category=system&status=success&limit=20'))
+    check('audit filter by category+status works', filtered.items.length > 0 && filtered.items.every((i: any) => i.category === 'system' && i.status === 'success'))
+
+    const searched = parse(await admin.req('GET', '/api/audit?search=' + encodeURIComponent('QA 工作空间')))
+    check('audit full-text search finds settings change', searched.items.some((i: any) => i.action === 'system.settings.updated' && i.detail.includes('QA 工作空间')), JSON.stringify(searched.items[0])?.slice(0, 160))
+
+    const actorFiltered = parse(await admin.req('GET', '/api/audit?actor=usr_admin&limit=5'))
+    check('audit filter by actor works', actorFiltered.items.length > 0 && actorFiltered.items.every((i: any) => i.actorId === 'usr_admin'))
+
+    const offsetPage = parse(await admin.req('GET', '/api/audit?limit=5&offset=5'))
+    check('audit offset pagination returns different slice', offsetPage.offset === 5 && offsetPage.items.length > 0 && offsetPage.items[0].id !== a.items[0].id)
+
+    check('member session still independent from admin', (await member.req('GET', '/api/auth/session')).statusCode === 200)
+
+    const logout = await admin.req('POST', '/api/auth/logout')
+    check('POST /api/auth/logout → 200', logout.statusCode === 200 && parse(logout).ok === true)
+    const afterLogout = await admin.req('GET', '/api/dashboard')
+    check('session invalid after logout → 401', afterLogout.statusCode === 401, `got ${afterLogout.statusCode}`)
+
+    const memberStill = await member.req('GET', '/api/dashboard')
+    check('member dashboard unaffected by admin logout', memberStill.statusCode === 200 && parse(memberStill).greetingName === '陈予安')
+  }
+
+  // ---------------- cleanup QA resources (admin session logged out above, so re-login) ----------
+  {
+    const admin2 = makeClient()
+    await admin2.req('POST', '/api/demo/login', { payload: { role: 'admin' } })
+    let okCount = 0
+    for (const id of cleanupResourceIds.filter(Boolean)) {
+      const res = await admin2.req('DELETE', `/api/resources/${id}`)
+      if (res.statusCode === 200) okCount++
+    }
+    check('QA resources cleaned up', okCount === cleanupResourceIds.filter(Boolean).length)
+  }
+} catch (err) {
+  failures.push(`unexpected exception: ${err instanceof Error ? err.stack || err.message : String(err)}`)
+  console.error('\nUnexpected test exception:', err)
+} finally {
+  try {
+    await app.close()
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(TMP, { recursive: true, force: true })
+  } catch {
+    /* ignore */
+  }
+}
+
+console.log(`\n${'─'.repeat(56)}`)
+if (failures.length) {
+  console.error(`\u2717 ${failures.length} failed, ${passed} passed`)
+  for (const f of failures) console.error(`   - ${f}`)
+  process.exit(1)
+}
+console.log(`\u2713 All ${passed} checks passed`)
+void assert

@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Runtime data, database and secrets
+data/
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+master.key
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# WorkBuddy / local tooling
+.workbuddy/
+.vscode/
+.idea/
+*.local
+coverage/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini

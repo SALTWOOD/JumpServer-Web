@@ -1,0 +1,365 @@
+import { get, nowIso, run, setSetting, tx, all } from './db.js'
+import { encryptSecret, randomId, randomToken } from './crypto.js'
+
+const HOUR = 3600 * 1000
+const DAY = 24 * HOUR
+
+function iso(msAgo: number): string {
+  return new Date(Date.now() - msAgo).toISOString()
+}
+
+function seedUser(id: string, email: string, name: string, title: string, role: 'admin' | 'member', lastLoginMsAgo: number): void {
+  run(
+    'INSERT INTO users (id, email, name, title, role, status, is_demo, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+    id,
+    email,
+    name,
+    title,
+    role,
+    'active',
+    iso(60 * DAY),
+    iso(lastLoginMsAgo),
+  )
+}
+
+function putSecret(resourceId: string, slot: string, kind: string, payload: unknown): void {
+  run(
+    'INSERT INTO vault_secrets (resource_id, slot, kind, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?)',
+    resourceId,
+    slot,
+    kind,
+    encryptSecret(JSON.stringify(payload)),
+    iso(3 * DAY),
+  )
+}
+
+function seedResource(input: {
+  id: string
+  name: string
+  description: string
+  tags: string[]
+  status: string
+  config: unknown
+  createdDaysAgo: number
+  secrets: { slot: string; kind: string; payload: unknown }[]
+}): void {
+  run(
+    `INSERT INTO resources (id, type, name, description, tags, status, is_demo, config, created_by, created_at, updated_at, last_checked_at, last_error)
+     VALUES (?, 'server', ?, ?, ?, ?, 1, ?, 'usr_admin', ?, ?, ?, NULL)`,
+    input.id,
+    input.name,
+    input.description,
+    JSON.stringify(input.tags),
+    input.status,
+    JSON.stringify(input.config),
+    iso(input.createdDaysAgo * DAY),
+    iso(2 * HOUR),
+    iso(4 * 60 * 1000),
+  )
+  for (const s of input.secrets) putSecret(input.id, s.slot, s.kind, s.payload)
+}
+
+function ensureParents(resourceId: string, filePath: string, mtime: string): void {
+  const dir = filePath.slice(0, filePath.lastIndexOf('/')) || '/'
+  const parts = dir.split('/').filter(Boolean)
+  let cur = ''
+  for (const part of parts) {
+    cur += '/' + part
+    run("INSERT OR IGNORE INTO demo_fs (resource_id, path, type, size, content, modified_at) VALUES (?, ?, 'dir', 0, NULL, ?)", resourceId, cur, mtime)
+  }
+}
+
+const FS_SEEDS: Record<string, Record<string, string>> = {
+  res_web01: {
+    '/srv/README.md': '# prod-web-01 · 订单网关\n\n- 服务：order-gateway v2.8.4\n- 部署目录：/srv/app/current\n- 发布方式：蓝绿（脚本 /srv/scripts/deploy.sh）\n- 日志：/srv/logs/app/order-service.log\n\n> 演示沙箱文件，仅用于体验网页版文件管理。\n',
+    '/srv/app/current/docker-compose.yml': 'services:\n  gateway:\n    image: registry.internal/order-gateway:2.8.4\n    ports:\n      - "8443:8443"\n    restart: unless-stopped\n  redis:\n    image: redis:7.4-alpine\n    command: redis-server --appendonly yes\n',
+    '/srv/app/current/.env': 'NODE_ENV=production\nLOG_LEVEL=info\nREDIS_URL=redis://redis:6379/0\nDB_POOL_SIZE=32\n',
+    '/srv/scripts/deploy.sh': '#!/usr/bin/env bash\nset -euo pipefail\nVERSION="${1:?usage: deploy.sh <version>}"\ncd /srv/app/current\ndocker compose pull\ndocker compose up -d --remove-orphans\ncurl -fsS http://127.0.0.1:9001/healthz\n',
+    '/srv/logs/app/order-service.log': '2026-12-25T09:41:02Z INFO  gateway listening on :8443 (p95=38ms)\n2026-12-25T09:42:18Z INFO  healthcheck ok db=orders-mysql pool=7/32\n2026-12-25T09:44:51Z WARN  slow query detected: 412ms\n',
+  },
+  res_core01: {
+    '/opt/core/config.yml': 'service: core-ledger\nport: 9100\nenvironment: production\nreplicas: 3\n',
+    '/opt/core/releases/2.14.0/manifest.json': '{\n  "name": "core-ledger",\n  "version": "2.14.0",\n  "builtAt": "2026-12-22T03:10:00Z"\n}\n',
+    '/opt/core/logs/ledger.log': '2026-12-25T09:40:00Z INFO  batch 2026-12-25 settled 18422 entries\n',
+  },
+  res_gpu03: {
+    '/data/renders/README.md': '# design-gpu-03 渲染输出目录\n\n演示文件系统。\n',
+    '/data/renders/aurora/key-visual.png': 'demo-png-placeholder',
+    '/data/presets/studio.json': '{ "preset": "studio", "samples": 128 }\n',
+  },
+}
+
+function seedDemoFs(): void {
+  for (const [resourceId, files] of Object.entries(FS_SEEDS)) {
+    for (const [filePath, content] of Object.entries(files)) {
+      const mtime = iso(6 * HOUR + Math.random() * 5 * DAY)
+      ensureParents(resourceId, filePath, mtime)
+      run(
+        "INSERT OR REPLACE INTO demo_fs (resource_id, path, type, size, content, modified_at) VALUES (?, ?, 'file', ?, ?, ?)",
+        resourceId,
+        filePath,
+        Buffer.byteLength(content, 'utf8'),
+        Buffer.from(content, 'utf8'),
+        mtime,
+      )
+    }
+    for (const root of ['/', ...Object.keys(files).map((p) => p.slice(0, p.lastIndexOf('/')) || '/')]) {
+      const parts = root.split('/').filter(Boolean)
+      let cur = ''
+      run("INSERT OR IGNORE INTO demo_fs (resource_id, path, type, size, content, modified_at) VALUES (?, '/', 'dir', 0, NULL, ?)", resourceId, iso(30 * DAY))
+      for (const part of parts) {
+        cur += '/' + part
+        run("INSERT OR IGNORE INTO demo_fs (resource_id, path, type, size, content, modified_at) VALUES (?, ?, 'dir', 0, NULL, ?)", resourceId, cur, iso(30 * DAY))
+      }
+    }
+  }
+}
+
+function seedHistory(): void {
+  const names: Record<string, string> = {
+    res_web01: 'prod-web-01',
+    res_core01: 'prod-core-01',
+    res_fin07: 'fin-win-07',
+    res_gpu03: 'design-gpu-03',
+  }
+  const templates = [
+    { resourceId: 'res_web01', channel: 'shell', protocol: 'ssh', actor: { id: 'usr_chen', name: '陈予安' }, detail: 'nginx reload · 配置热更新' },
+    { resourceId: 'res_web01', channel: 'files', protocol: 'sftp', actor: { id: 'usr_chen', name: '陈予安' }, detail: '下载应用日志排查超时' },
+    { resourceId: 'res_core01', channel: 'desktop', protocol: 'rustdesk', actor: { id: 'usr_admin', name: '林知远' }, detail: 'RustDesk 图形会话 · 通过跳板桥接' },
+    { resourceId: 'res_core01', channel: 'files', protocol: 'rustdesk', actor: { id: 'usr_su', name: '苏晚' }, detail: '浏览对账文件并下载' },
+    { resourceId: 'res_fin07', channel: 'desktop', protocol: 'rustdesk', actor: { id: 'usr_chen', name: '陈予安' }, detail: 'RustDesk 图形会话 · 对账客户端' },
+    { resourceId: 'res_gpu03', channel: 'desktop', protocol: 'rustdesk', actor: { id: 'usr_zhou', name: '周屿' }, detail: '检查渲染队列与画面' },
+    { resourceId: 'res_gpu03', channel: 'shell', protocol: 'rustdesk', actor: { id: 'usr_admin', name: '林知远' }, detail: 'RustDesk 终端 · 查看显存占用' },
+  ]
+  const rnd = (() => {
+    let s = 20261225
+    return () => {
+      s = (s * 1664525 + 1013904223) % 4294967296
+      return s / 4294967296
+    }
+  })()
+  tx(() => {
+    const now = Date.now()
+    for (let day = 6; day >= 0; day--) {
+      const count = 2 + Math.floor(rnd() * 3)
+      for (let i = 0; i < count; i++) {
+        const t = templates[Math.floor(rnd() * templates.length)]
+        const started = now - day * DAY - Math.floor(rnd() * 10 * HOUR) - 20 * 60 * 1000
+        const duration = (3 + Math.floor(rnd() * 40)) * 60 * 1000
+        const startedIso = new Date(started).toISOString()
+        const endedIso = new Date(started + duration).toISOString()
+        const ip = `10.12.${Math.floor(rnd() * 6) + 1}.${Math.floor(rnd() * 200) + 20}`
+        run(
+          `INSERT INTO active_sessions (id, user_id, resource_id, channel, protocol, status, started_at, ended_at, client_ip, demo, metadata)
+           VALUES (?, ?, ?, ?, ?, 'ended', ?, ?, ?, 1, ?)`,
+          randomId('ses'),
+          t.actor.id,
+          t.resourceId,
+          t.channel,
+          t.protocol,
+          startedIso,
+          endedIso,
+          ip,
+          JSON.stringify({ note: t.detail, durationSeconds: Math.round(duration / 1000) }),
+        )
+        run(
+          `INSERT INTO audit_logs (id, actor_id, actor_name, action, category, target_type, target_id, target_name, detail, status, ip, created_at)
+           VALUES (?, ?, ?, ?, 'session', 'resource', ?, ?, ?, 'success', ?, ?)`,
+          randomId('aud'),
+          t.actor.id,
+          t.actor.name,
+          `session.${t.channel}.start`,
+          t.resourceId,
+          names[t.resourceId],
+          t.detail,
+          ip,
+          startedIso,
+        )
+      }
+    }
+    for (const ev of [
+      { action: 'resource.created', category: 'resource', targetId: 'res_gpu03', targetName: 'design-gpu-03', detail: '新增服务器资源（图形 / 命令行 / 文件）', ago: 12 * DAY },
+      { action: 'vault.secret.updated', category: 'vault', targetId: 'res_web01', targetName: 'prod-web-01', detail: '轮换图形、命令行与文件管理凭据（密文已更新）', ago: 6 * DAY },
+      { action: 'access.grant.created', category: 'access', targetId: 'res_fin07', targetName: 'fin-win-07', detail: '向分组「平台运维」开放图形会话', ago: 5 * DAY },
+      { action: 'invite.created', category: 'access', targetId: null, targetName: '沈青', detail: '邀请外部协作成员加入「外部协作」分组', ago: 2 * DAY },
+      { action: 'system.settings.updated', category: 'system', targetId: null, targetName: '系统设置', detail: '更新工作空间名称', ago: 3 * DAY },
+    ]) {
+      run(
+        `INSERT INTO audit_logs (id, actor_id, actor_name, action, category, target_type, target_id, target_name, detail, status, ip, created_at)
+         VALUES (?, 'usr_admin', '林知远', ?, ?, ?, ?, ?, ?, 'success', '10.12.1.8', ?)`,
+        randomId('aud'),
+        ev.action,
+        ev.category,
+        ev.targetId ? 'resource' : 'system',
+        ev.targetId,
+        ev.targetName,
+        ev.detail,
+        new Date(Date.now() - ev.ago).toISOString(),
+      )
+    }
+  })
+}
+
+export function seedDemoWorkspace(): void {
+  const count = Number(get<{ c: number }>('SELECT COUNT(*) AS c FROM users')?.c || 0)
+  if (count > 0) return
+
+  tx(() => {
+    setSetting('workspace.name', '栖川科技')
+
+    seedUser('usr_admin', 'admin@jump.local', '林知远', '基础设施负责人', 'admin', 42 * 60 * 1000)
+    seedUser('usr_chen', 'chen@jump.local', '陈予安', 'SRE 工程师', 'member', 26 * 60 * 1000)
+    seedUser('usr_su', 'su@jump.local', '苏晚', '数据分析师', 'member', 3 * HOUR)
+    seedUser('usr_zhou', 'zhou@jump.local', '周屿', '外部协作设计师', 'member', 20 * HOUR)
+
+    run("INSERT INTO groups (id, name, description, color, created_at) VALUES ('grp_ops', '平台运维', '生产服务器的图形、命令行与文件管理日常运维', 'lime', ?)", iso(60 * DAY))
+    run("INSERT INTO groups (id, name, description, color, created_at) VALUES ('grp_data', '数据研发', '对账数据与渲染产物的文件访问', 'cyan', ?)", iso(48 * DAY))
+    run("INSERT INTO groups (id, name, description, color, created_at) VALUES ('grp_ext', '外部协作', '仅开放设计工作站等最小必要资源', 'amber', ?)", iso(21 * DAY))
+    run("INSERT INTO group_members (group_id, user_id) VALUES ('grp_ops', 'usr_chen')")
+    run("INSERT INTO group_members (group_id, user_id) VALUES ('grp_ops', 'usr_admin')")
+    run("INSERT INTO group_members (group_id, user_id) VALUES ('grp_data', 'usr_su')")
+    run("INSERT INTO group_members (group_id, user_id) VALUES ('grp_ext', 'usr_zhou')")
+
+    const demoKey = 'OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw='
+
+    seedResource({
+      id: 'res_web01',
+      name: 'prod-web-01',
+      description: '订单网关 · 华东一区 · Ubuntu 24.04（演示沙箱）',
+      tags: ['生产', '华东', '订单'],
+      status: 'online',
+      createdDaysAgo: 64,
+      config: {
+        os: 'Ubuntu 24.04 LTS',
+        address: '10.24.8.11',
+        desktop: { protocol: 'rustdesk', rustdesk: { id: '948 271 635', mode: 'self', server: 'rd.qichuan.internal', relay: 'rd.qichuan.internal:21117', publicKey: demoKey } },
+        shell: { protocol: 'ssh', host: '10.24.8.11', port: 22, username: 'ops', authType: 'password', term: 'xterm-256color' },
+        files: { protocol: 'sftp', host: '10.24.8.11', port: 22, username: 'ops', rootPath: '/srv', authType: 'password' },
+      },
+      secrets: [
+        { slot: 'desktop', kind: 'password', payload: { password: 'demo-rustdesk' } },
+        { slot: 'shell', kind: 'password', payload: { password: 'demo-ssh-pass' } },
+        { slot: 'files', kind: 'password', payload: { password: 'demo-sftp-pass' } },
+      ],
+    })
+
+    seedResource({
+      id: 'res_core01',
+      name: 'prod-core-01',
+      description: '核心账务主机 · RustDesk 终端与文件传输复用图形配置（演示沙箱）',
+      tags: ['生产', '核心'],
+      status: 'online',
+      createdDaysAgo: 52,
+      config: {
+        os: 'Ubuntu 22.04 LTS',
+        address: '10.24.8.21',
+        desktop: { protocol: 'rustdesk', rustdesk: { id: '736 481 902', mode: 'public' } },
+        shell: { protocol: 'ssh', host: '10.24.8.21', port: 22, username: 'ops', authType: 'password', term: 'xterm-256color' },
+        files: { protocol: 'rustdesk', rootPath: '/opt/core', rustdesk: {} },
+      },
+      secrets: [
+        { slot: 'desktop', kind: 'password', payload: { password: 'demo-core-rd-pass' } },
+        { slot: 'shell', kind: 'password', payload: { password: 'demo-ssh-pass' } },
+      ],
+    })
+
+    seedResource({
+      id: 'res_fin07',
+      name: 'fin-win-07',
+      description: '财务对账工作站 · Windows 11 · 仅开放 RustDesk 图形会话',
+      tags: ['财务', 'Windows'],
+      status: 'online',
+      createdDaysAgo: 33,
+      config: {
+        os: 'Windows 11',
+        address: '10.24.10.77',
+        desktop: { protocol: 'rustdesk', rustdesk: { id: '215 337 618', mode: 'public' } },
+      },
+      secrets: [{ slot: 'desktop', kind: 'password', payload: { password: 'demo-fin-rd-pass' } }],
+    })
+
+    seedResource({
+      id: 'res_gpu03',
+      name: 'design-gpu-03',
+      description: '设计渲染工作站 · RustDesk 图形 / 终端 / 文件传输（演示沙箱）',
+      tags: ['设计', 'GPU'],
+      status: 'online',
+      createdDaysAgo: 12,
+      config: {
+        os: 'Ubuntu 24.10',
+        address: '10.24.12.33',
+        desktop: { protocol: 'rustdesk', rustdesk: { id: '550 921 748', mode: 'public' } },
+        shell: { protocol: 'rustdesk' },
+        files: { protocol: 'rustdesk', rootPath: '/data' },
+      },
+      secrets: [{ slot: 'desktop', kind: 'password', payload: { password: 'demo-gpu-rd-pass' } }],
+    })
+
+    const grant = (resourceId: string, subjectType: 'group' | 'user', subjectId: string, channels: string[]) => {
+      run(
+        'INSERT INTO grants (id, resource_id, subject_type, subject_id, channels, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        randomId('grt'),
+        resourceId,
+        subjectType,
+        subjectId,
+        JSON.stringify(channels),
+        'usr_admin',
+        iso(12 * DAY),
+      )
+    }
+    grant('res_web01', 'group', 'grp_ops', ['desktop', 'shell', 'files'])
+    grant('res_core01', 'group', 'grp_ops', ['desktop', 'shell', 'files'])
+    grant('res_fin07', 'group', 'grp_ops', ['desktop'])
+    grant('res_gpu03', 'group', 'grp_ops', ['desktop', 'shell', 'files'])
+    grant('res_gpu03', 'group', 'grp_ext', ['desktop'])
+    grant('res_core01', 'group', 'grp_data', ['files'])
+    grant('res_gpu03', 'group', 'grp_data', ['files'])
+    grant('res_gpu03', 'user', 'usr_chen', ['desktop'])
+
+    seedDemoFs()
+  })
+
+  seedHistory()
+
+  // Live-looking demo sessions.
+  tx(() => {
+    run(
+      `INSERT INTO active_sessions (id, user_id, resource_id, channel, protocol, status, started_at, client_ip, demo, metadata)
+       VALUES (?, 'usr_chen', 'res_web01', 'shell', 'ssh', 'active', ?, '10.12.3.24', 1, ?)`,
+      randomId('ses'),
+      iso(11 * 60 * 1000),
+      JSON.stringify({ note: '巡检订单网关日志', durationSeconds: 0 }),
+    )
+    run(
+      `INSERT INTO active_sessions (id, user_id, resource_id, channel, protocol, status, started_at, client_ip, demo, metadata)
+       VALUES (?, 'usr_su', 'res_core01', 'files', 'rustdesk', 'active', ?, '10.12.5.18', 1, ?)`,
+      randomId('ses'),
+      iso(4 * 60 * 1000),
+      JSON.stringify({ note: '浏览对账文件', durationSeconds: 0 }),
+    )
+    run(
+      `INSERT INTO invites (id, token, email, name, title, role, group_ids, created_by, created_at, expires_at)
+       VALUES (?, ?, 'shen@partner.example', '沈青', '外部协作设计师', 'member', ?, 'usr_admin', ?, ?)`,
+      randomId('inv'),
+      randomToken(24),
+      JSON.stringify(['grp_ext']),
+      iso(2 * DAY),
+      new Date(Date.now() + 5 * DAY).toISOString(),
+    )
+  })
+  void nowIso
+}
+
+export function workspaceIsEmpty(): boolean {
+  const users = Number(get<{ c: number }>('SELECT COUNT(*) AS c FROM users')?.c || 0)
+  return users === 0
+}
+
+export function listSeedSummary(): { users: number; resources: number; groups: number; audits: number } {
+  return {
+    users: Number(all('SELECT id FROM users').length),
+    resources: Number(all('SELECT id FROM resources').length),
+    groups: Number(all('SELECT id FROM groups').length),
+    audits: Number(all('SELECT id FROM audit_logs').length),
+  }
+}

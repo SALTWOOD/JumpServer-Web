@@ -1,0 +1,486 @@
+import net from 'node:net'
+import type { FastifyInstance } from 'fastify'
+import { all, get, nowIso, run, tx } from '../lib/db.js'
+import { requireAdmin, requireUser } from '../lib/auth.js'
+import { badRequest, forbidden, replyError } from '../lib/http.js'
+import { audit, safeError } from '../lib/audit.js'
+import { encryptSecret, randomId } from '../lib/crypto.js'
+import {
+  describeSessions,
+  getEffectiveAccess,
+  getResourceRow,
+  parseResourceConfig,
+  normalizeTags,
+  toResourceDTO,
+} from '../lib/resources.js'
+import { DEMO_MODE } from '../config.js'
+import { DIRECT_ACCESS_PORT, normalizeServerConfig, parseAddress, resolveRustDeskEndpoint } from '../services/rustdesk/config.js'
+import type {
+  AuditDTO,
+  FilesConfig,
+  ResourceConfig,
+  ResourceType,
+  RustDeskMode,
+  RustDeskOverride,
+  SecretSlot,
+  ServerConfig,
+  ShellConfig,
+} from '../../shared/types.js'
+
+const TYPES: ResourceType[] = ['server']
+
+function str(v: unknown): string {
+  return v === undefined || v === null ? '' : String(v).trim()
+}
+
+function portNum(v: unknown, fallback: number): number {
+  const n = Number(v)
+  if (!Number.isFinite(n) || n < 1 || n > 65535) return fallback
+  return Math.floor(n)
+}
+
+function allowedSlots(_type: ResourceType): SecretSlot[] {
+  return ['desktop', 'shell', 'files']
+}
+
+function parseDirectAddress(rawHost: unknown, rawPort: unknown): { host: string; port: number } {
+  const hostInput = str(rawHost)
+  if (!hostInput) throw badRequest('RustDesk 直连模式需要填写主机地址（IP 或域名）')
+  const portInput = rawPort === undefined || rawPort === null || rawPort === '' ? DIRECT_ACCESS_PORT : Number(rawPort)
+  if (!Number.isInteger(portInput) || portInput < 1 || portInput > 65535) throw badRequest('RustDesk 直连端口无效（1–65535）')
+  try {
+    return parseAddress(hostInput, portInput, 'RustDesk 直连地址')
+  } catch (err: any) {
+    throw badRequest(err?.message || 'RustDesk 直连地址格式无效')
+  }
+}
+
+function normalizeRustDeskOverride(input: any): RustDeskOverride | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const out: RustDeskOverride = {}
+  const id = str(input.id).replace(/\s+/g, '')
+  if (id) out.id = id
+  const directHostRaw = str(input.directHost)
+  const modeRaw = str(input.mode)
+  let mode: RustDeskMode | undefined
+  if (modeRaw === 'direct' || (modeRaw !== 'self' && modeRaw !== 'public' && directHostRaw)) mode = 'direct'
+  else if (modeRaw === 'self' || modeRaw === 'public') mode = modeRaw
+  if (mode) out.mode = mode
+  if (mode === 'direct') {
+    if (directHostRaw) {
+      const addr = parseDirectAddress(directHostRaw, input.directPort)
+      out.directHost = addr.host
+      out.directPort = addr.port
+    } else if (input.directPort !== undefined && input.directPort !== null && input.directPort !== '') {
+      const port = Number(input.directPort)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw badRequest('RustDesk 直连端口无效（1–65535）')
+      out.directPort = port
+    }
+  } else {
+    const server = str(input.server)
+    if (server) out.server = server
+    const relay = str(input.relay)
+    if (relay) out.relay = relay
+    const publicKey = str(input.publicKey ?? input.key).replace(/\s+/g, '')
+    if (publicKey) out.publicKey = publicKey
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function validateAddressOrThrow(value: string, defaultPort: number, label: string): void {
+  try {
+    parseAddress(value, defaultPort, label)
+  } catch (err: any) {
+    throw badRequest(err?.message || `${label}格式无效`)
+  }
+}
+
+function normalizeServer(input: any): ServerConfig {
+  const raw = input || {}
+  const cfg: ServerConfig = {}
+  const os = str(raw.os)
+  const address = str(raw.address)
+  if (os) cfg.os = os
+  if (address) cfg.address = address
+
+  if (raw.desktop !== undefined && raw.desktop !== null && raw.desktop !== false) {
+    const dRaw = raw.desktop || {}
+    if (dRaw.protocol && dRaw.protocol !== 'rustdesk') throw badRequest('图形会话仅支持 RustDesk')
+    const r = dRaw.rustdesk || {}
+    const id = str(r.id).replace(/\s+/g, '')
+    const modeInput = str(r.mode)
+    const directHostInput = str(r.directHost)
+    let mode: RustDeskMode
+    if (modeInput === 'direct') mode = 'direct'
+    else if (modeInput === 'self') mode = 'self'
+    else if (modeInput === 'public') mode = 'public'
+    else if (directHostInput) mode = 'direct'
+    else if (str(r.server)) mode = 'self'
+    else mode = 'public'
+
+    if (id && !/^[A-Za-z0-9._-]+$/.test(id)) throw badRequest('RustDesk ID 格式无效（仅允许数字、字母、点、下划线、短横线）')
+    if (mode !== 'direct' && !id) throw badRequest('图形会话需要填写 RustDesk ID')
+
+    if (mode === 'direct') {
+      const addr = parseDirectAddress(directHostInput, r.directPort)
+      cfg.desktop = {
+        protocol: 'rustdesk',
+        rustdesk: {
+          ...(id ? { id } : {}),
+          mode,
+          directHost: addr.host,
+          directPort: addr.port,
+        },
+      }
+    } else {
+      const server = str(r.server)
+      const relay = str(r.relay)
+      const publicKey = str(r.publicKey ?? r.key).replace(/\s+/g, '')
+      if (mode === 'self') {
+        if (!server) throw badRequest('自建 RustDesk 模式需要填写 hbbs 服务器地址（host 或 host:port）')
+        validateAddressOrThrow(server, 21116, 'RustDesk 服务器地址')
+      }
+      if (relay) validateAddressOrThrow(relay, 21117, 'RustDesk 中继服务器地址')
+      if (publicKey) {
+        const b = Buffer.from(publicKey, 'base64')
+        if (b.length !== 32) throw badRequest('RustDesk Public Key 应为 32 字节 Ed25519 公钥的 Base64 字符串')
+      }
+      cfg.desktop = {
+        protocol: 'rustdesk',
+        rustdesk: {
+          id,
+          mode,
+          ...(mode === 'self' && server ? { server } : {}),
+          ...(relay && mode === 'self' ? { relay } : {}),
+          ...(publicKey ? { publicKey } : {}),
+        },
+      }
+    }
+  }
+
+  if (raw.shell !== undefined && raw.shell !== null && raw.shell !== false) {
+    const sRaw = raw.shell || {}
+    const protocol = sRaw.protocol === 'rustdesk' ? 'rustdesk' : sRaw.protocol === 'ssh' || !sRaw.protocol ? 'ssh' : null
+    if (!protocol) throw badRequest('命令行会话仅支持 SSH 或 RustDesk 终端')
+    if (protocol === 'ssh') {
+      const host = str(sRaw.host)
+      const username = str(sRaw.username)
+      if (!host) throw badRequest('SSH 会话需要填写主机地址')
+      if (!username) throw badRequest('SSH 会话需要填写登录用户名')
+      if (host.includes(' ') || /[^A-Za-z0-9._\-:\[\]]/.test(host)) throw badRequest('SSH 主机地址格式无效')
+      const shell: ShellConfig = {
+        protocol: 'ssh',
+        host,
+        port: portNum(sRaw.port, 22),
+        username,
+        authType: sRaw.authType === 'key' ? 'key' : 'password',
+        term: str(sRaw.term) || 'xterm-256color',
+      }
+      cfg.shell = shell
+    } else {
+      const shell: ShellConfig = { protocol: 'rustdesk' }
+      const ov = normalizeRustDeskOverride(sRaw.rustdesk)
+      if (ov) shell.rustdesk = ov
+      cfg.shell = shell
+    }
+  }
+
+  if (raw.files !== undefined && raw.files !== null && raw.files !== false) {
+    const fRaw = raw.files || {}
+    const protocol = fRaw.protocol === 'rustdesk' ? 'rustdesk' : fRaw.protocol === 'sftp' || !fRaw.protocol ? 'sftp' : null
+    if (!protocol) throw badRequest('文件管理仅支持 SFTP 或 RustDesk 文件传输')
+    if (protocol === 'sftp') {
+      const host = str(fRaw.host)
+      const username = str(fRaw.username)
+      if (!host) throw badRequest('SFTP 会话需要填写主机地址')
+      if (!username) throw badRequest('SFTP 会话需要填写登录用户名')
+      if (host.includes(' ') || /[^A-Za-z0-9._\-:\[\]]/.test(host)) throw badRequest('SFTP 主机地址格式无效')
+      const files: FilesConfig = {
+        protocol: 'sftp',
+        host,
+        port: portNum(fRaw.port, 22),
+        username,
+        rootPath: str(fRaw.rootPath) || '/',
+        authType: fRaw.authType === 'key' ? 'key' : 'password',
+      }
+      cfg.files = files
+    } else {
+      const files: FilesConfig = { protocol: 'rustdesk' }
+      const rootPath = str(fRaw.rootPath)
+      if (rootPath) files.rootPath = rootPath.replace(/\\/g, '/')
+      const ov = normalizeRustDeskOverride(fRaw.rustdesk)
+      if (ov) files.rustdesk = ov
+      cfg.files = files
+    }
+  }
+
+  if (!cfg.desktop && !cfg.shell && !cfg.files) {
+    throw badRequest('请至少启用一种会话方式（图形会话 / 命令行 / 文件管理）')
+  }
+  return cfg
+}
+
+function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
+  if (type !== 'server') throw badRequest('仅支持服务器资源')
+  return normalizeServer(input)
+}
+
+export function extractSecrets(_type: ResourceType, input: any): { slot: SecretSlot; kind: string; payload: Record<string, unknown> }[] {
+  const secrets = input || {}
+  const out: { slot: SecretSlot; kind: string; payload: Record<string, unknown> }[] = []
+  for (const slot of allowedSlots('server')) {
+    const s = secrets[slot]
+    if (!s || typeof s !== 'object') continue
+    const value = str(s.value ?? s.password ?? s.privateKey)
+    if (!value) continue
+    if (slot !== 'desktop' && (s.kind === 'key' || value.includes('PRIVATE KEY'))) {
+      out.push({ slot, kind: 'key', payload: { privateKey: value, passphrase: str(s.passphrase) } })
+    } else if (s.kind === 'key') {
+      throw badRequest('图形会话只能托管 RustDesk 访问密码')
+    } else {
+      out.push({ slot, kind: 'password', payload: { password: value } })
+    }
+  }
+  return out
+}
+
+function auditDTO(row: any): AuditDTO {
+  return {
+    id: row.id,
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    action: row.action,
+    category: row.category,
+    targetType: row.target_type,
+    targetId: row.target_id,
+    targetName: row.target_name,
+    detail: row.detail,
+    status: row.status,
+    ip: row.ip,
+    createdAt: row.created_at,
+  }
+}
+
+async function tcpProbe(host: string, port: number, timeoutMs = 3500): Promise<number> {
+  const start = Date.now()
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect({ host, port })
+    let done = false
+    const finish = (err?: Error) => {
+      if (done) return
+      done = true
+      socket.destroy()
+      err ? reject(err) : resolve()
+    }
+    socket.setTimeout(timeoutMs, () => finish(new Error('连接超时')))
+    socket.once('connect', () => finish())
+    socket.once('error', (e) => finish(e))
+  })
+  return Date.now() - start
+}
+
+async function probeResource(config: ResourceConfig): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const start = Date.now()
+  try {
+    const c = normalizeServerConfig(config)
+    const rdChannels: ('desktop' | 'shell' | 'files')[] = []
+    if (c.desktop) rdChannels.push('desktop')
+    if (c.shell?.protocol === 'rustdesk') rdChannels.push('shell')
+    if (c.files?.protocol === 'rustdesk') rdChannels.push('files')
+    if (rdChannels.length) {
+      const ep = resolveRustDeskEndpoint(c, rdChannels[0])
+      const latency = await tcpProbe(ep.serverHost, ep.serverPort)
+      if (ep.mode === 'direct') {
+        return {
+          ok: true,
+          latencyMs: latency,
+          message: `RustDesk 直连主机 ${ep.directHost}:${ep.directPort} 可达（${latency}ms）· 明文 TCP 直连，不经过 rendezvous / 中继`,
+        }
+      }
+      return {
+        ok: true,
+        latencyMs: latency,
+        message: `RustDesk ${ep.mode === 'public' ? '公共' : '自建'} rendezvous 服务可达（${latency}ms）· 目标主机是否在线以实际会话为准`,
+      }
+    }
+    if (c.shell?.protocol === 'ssh' && c.shell.host) {
+      const latency = await tcpProbe(c.shell.host, c.shell.port || 22)
+      return { ok: true, latencyMs: latency, message: `已连通 SSH 端点（${latency}ms）` }
+    }
+    if (c.files?.protocol === 'sftp' && c.files.host) {
+      const latency = await tcpProbe(c.files.host, c.files.port || 22)
+      return { ok: true, latencyMs: latency, message: `已连通 SFTP 端点（${latency}ms）` }
+    }
+    return { ok: false, latencyMs: Date.now() - start, message: '资源配置不完整，无法探测' }
+  } catch (err) {
+    return { ok: false, latencyMs: Date.now() - start, message: safeError(err) }
+  }
+}
+
+export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/api/resources', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const rows = all<any>("SELECT * FROM resources WHERE type = 'server' ORDER BY created_at DESC")
+      return reply.send({ resources: rows.map((r) => toResourceDTO(r, user)) })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.get('/api/resources/:id', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      const dto = toResourceDTO(row, user)
+      let activity: AuditDTO[] = []
+      if (user.role === 'admin') {
+        activity = all<any>("SELECT * FROM audit_logs WHERE target_id = ? OR (category = 'session' AND detail LIKE ?) ORDER BY created_at DESC LIMIT 10", id, `%${row.name}%`).map(auditDTO)
+      } else {
+        activity = all<any>('SELECT * FROM audit_logs WHERE actor_id = ? AND target_id = ? ORDER BY created_at DESC LIMIT 8', user.id, id).map(auditDTO)
+      }
+      return reply.send({ resource: dto, activity })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/resources', async (req, reply) => {
+    try {
+      const admin = requireAdmin(req)
+      const body = (req.body || {}) as any
+      const type = body.type as ResourceType
+      if (!TYPES.includes(type)) throw badRequest('无效的资源类型')
+      const name = str(body.name)
+      if (!name) throw badRequest('请填写资源名称')
+      if (name.length > 60) throw badRequest('资源名称不能超过 60 个字符')
+      if (get('SELECT id FROM resources WHERE name = ?', name)) throw badRequest('已存在同名资源，请更换名称')
+      const config = normalizeConfig(type, body.config)
+      const secrets = extractSecrets(type, body.secrets)
+      const id = randomId('res', 6)
+      const now = nowIso()
+      tx(() => {
+        run(
+          `INSERT INTO resources (id, type, name, description, tags, status, is_demo, config, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?)`,
+          id,
+          type,
+          name,
+          str(body.description).slice(0, 200),
+          JSON.stringify(normalizeTags(body.tags)),
+          JSON.stringify(config),
+          admin.id,
+          now,
+          now,
+        )
+        for (const s of secrets) {
+          run('INSERT INTO vault_secrets (resource_id, slot, kind, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?)', id, s.slot, s.kind, encryptSecret(JSON.stringify(s.payload)), now)
+        }
+      })
+      const row = getResourceRow(id)
+      audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: `新增服务器资源（${[config.desktop ? '图形' : '', config.shell ? '命令行' : '', config.files ? '文件' : ''].filter(Boolean).join(' / ')}）` })
+      if (secrets.length) audit(req, { action: 'vault.secret.created', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `已加密托管 ${secrets.map((s) => s.slot).join(', ')} 凭据` })
+      return reply.send({ resource: toResourceDTO(row, admin) })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.patch('/api/resources/:id', async (req, reply) => {
+    try {
+      const admin = requireAdmin(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      const body = (req.body || {}) as any
+      const name = body.name !== undefined ? str(body.name) : row.name
+      if (!name) throw badRequest('资源名称不能为空')
+      if (name !== row.name && get('SELECT id FROM resources WHERE name = ? AND id != ?', name, id)) throw badRequest('已存在同名资源')
+      const existingConfig = parseResourceConfig(row)
+      const config = body.config !== undefined ? normalizeConfig(row.type, body.config) : existingConfig
+      const secrets = extractSecrets(row.type, body.secrets)
+      const now = nowIso()
+      tx(() => {
+        run(
+          'UPDATE resources SET name = ?, description = ?, tags = ?, config = ?, updated_at = ? WHERE id = ?',
+          name,
+          body.description !== undefined ? str(body.description).slice(0, 200) : row.description,
+          body.tags !== undefined ? JSON.stringify(normalizeTags(body.tags)) : row.tags,
+          JSON.stringify(config),
+          now,
+          id,
+        )
+        for (const s of secrets) {
+          run(
+            `INSERT INTO vault_secrets (resource_id, slot, kind, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(resource_id, slot) DO UPDATE SET kind = excluded.kind, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at`,
+            id,
+            s.slot,
+            s.kind,
+            encryptSecret(JSON.stringify(s.payload)),
+            now,
+          )
+        }
+      })
+      if (secrets.length) audit(req, { action: 'vault.secret.updated', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `轮换凭据：${secrets.map((s) => s.slot).join(', ')}（已重新加密）` })
+      audit(req, { action: 'resource.updated', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: '更新资源配置' })
+      return reply.send({ resource: toResourceDTO(getResourceRow(id), admin) })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.delete('/api/resources/:id', async (req, reply) => {
+    try {
+      const admin = requireAdmin(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      const now = nowIso()
+      tx(() => {
+        run("UPDATE active_sessions SET status = 'ended', ended_at = ? WHERE resource_id = ? AND status = 'active'", now, id)
+        run('DELETE FROM demo_fs WHERE resource_id = ?', id)
+        run('DELETE FROM resources WHERE id = ?', id)
+      })
+      audit(req, { action: 'resource.deleted', category: 'resource', targetType: 'resource', targetId: id, targetName: row.name, detail: '删除资源，同时清除托管凭据、访问授权与会话记录' })
+      return reply.send({ ok: true })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  app.post('/api/resources/:id/test', async (req, reply) => {
+    try {
+      requireAdmin(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      const config = parseResourceConfig(row)
+      const now = nowIso()
+      let result: { ok: boolean; latencyMs: number; message: string }
+      if (row.is_demo && DEMO_MODE) {
+        result = { ok: true, latencyMs: 9 + Math.floor(Math.random() * 18), message: '演示资源 · 健康检查通过' }
+      } else {
+        result = await probeResource(config)
+      }
+      const status = row.status === 'maintenance' ? 'maintenance' : result.ok ? 'online' : 'offline'
+      run('UPDATE resources SET status = ?, last_checked_at = ?, last_error = ?, updated_at = ? WHERE id = ?', status, now, result.ok ? null : result.message, now, id)
+      audit(req, { action: 'resource.tested', category: 'resource', targetType: 'resource', targetId: id, targetName: row.name, detail: `${result.ok ? '连通性检测通过' : '连通性检测失败'} · ${result.latencyMs}ms · ${result.message}`, status: result.ok ? 'success' : 'failed' })
+      return reply.send({ status, latencyMs: result.latencyMs, message: result.message, checkedAt: now })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+
+  // Member-safe summary for the command palette / quick connect lists.
+  app.get('/api/resources/:id/sessions', async (req, reply) => {
+    try {
+      const user = requireUser(req)
+      const { id } = req.params as { id: string }
+      const row = getResourceRow(id)
+      const access = getEffectiveAccess(user, row)
+      if (access.channels.length === 0) throw forbidden()
+      return reply.send({ sessions: describeSessions(row, user.role !== 'admin'), access, config: user.role === 'admin' ? parseResourceConfig(row) : null })
+    } catch (err) {
+      return replyError(reply, err)
+    }
+  })
+}
