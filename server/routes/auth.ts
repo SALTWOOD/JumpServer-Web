@@ -10,7 +10,7 @@ import { createAuthSession, destroyAuthSession, requireUser, toSessionUser, user
 import { randomId, randomToken } from '../lib/crypto.js'
 import { ApiError, badRequest, clientIp, conflict, forbidden, notFound, replyError, reqOrigin, rpFromRequest, unauthorized } from '../lib/http.js'
 import { audit, safeError } from '../lib/audit.js'
-import { APP_NAME, APP_VERSION, DEMO_MODE } from '../config.js'
+import { APP_NAME, DEMO_MODE } from '../config.js'
 import { getSetting } from '../lib/db.js'
 import type { PasskeyDTO, UserRole } from '../../shared/types.js'
 
@@ -290,7 +290,6 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       needsSetup: count === 0,
       demoMode: DEMO_MODE,
       workspaceName: getSetting('workspace.name', ''),
-      version: APP_VERSION,
       rpID,
       secure: reqOrigin(req).startsWith('https://'),
     })

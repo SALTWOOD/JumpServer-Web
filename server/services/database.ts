@@ -107,21 +107,10 @@ function demoDbOrFail(row: ResourceRow): DatabaseSync {
 function mysqlError(err: any): ApiError {
   if (err instanceof ApiError) return err
   const code = err?.code || ''
-  const msg = String(err?.sqlMessage || err?.message || '未知错误')
-  if (['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ACCESS_DENIED'].includes(code)) return new ApiError(502, `MySQL 认证失败：${msg}`, 'mysql_auth_failed')
-  if (['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ECONNRESET'].includes(code)) return new ApiError(502, `无法连接 MySQL：${msg}`, 'mysql_unreachable')
-  if (code.startsWith('ER_')) return new ApiError(400, `SQL 执行失败：${msg}`, 'sql_error')
-  return new ApiError(502, `MySQL 操作失败：${msg}`, 'mysql_error')
-}
-
-function mysqlRowsError(err: any): ApiError {
-  if (err instanceof ApiError) return err
-  const code = err?.code || ''
-  const msg = String(err?.sqlMessage || err?.message || '未知错误')
-  if (['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ACCESS_DENIED'].includes(code)) return new ApiError(502, `MySQL 认证失败：${msg}`, 'mysql_auth_failed')
-  if (['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ECONNRESET'].includes(code)) return new ApiError(502, `无法连接 MySQL：${msg}`, 'mysql_unreachable')
-  if (code.startsWith('ER_')) return new ApiError(400, `数据表操作失败：${msg}`, 'sql_error')
-  return new ApiError(502, `MySQL 操作失败：${msg}`, 'mysql_error')
+  if (['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ACCESS_DENIED'].includes(code)) return new ApiError(502, `MySQL 认证失败`, 'mysql_auth_failed')
+  if (['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ECONNRESET'].includes(code)) return new ApiError(502, `无法连接 MySQL`, 'mysql_unreachable')
+  if (code.startsWith('ER_')) return new ApiError(400, `SQL 执行失败`, 'sql_error')
+  return new ApiError(502, `MySQL 操作失败`, 'mysql_error')
 }
 
 async function openMysql(row: ResourceRow, database?: string): Promise<mysql.Connection> {
@@ -133,7 +122,7 @@ async function openMysql(row: ResourceRow, database?: string): Promise<mysql.Con
     user: cfg.username,
     password: secret.payload.password || '',
     database: database || cfg.database || undefined,
-    ssl: cfg.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl: cfg.ssl ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
     connectTimeout: 8000,
     dateStrings: true,
     supportBigNumbers: true,
@@ -189,7 +178,7 @@ export async function getDatabaseSchema(row: ResourceRow, requestedDatabase?: st
     const databases = (dbRows as any[])
       .map((r) => String(Object.values(r)[0]))
       .filter((d) => !['information_schema', 'performance_schema', 'mysql', 'sys'].includes(d))
-    const database = cfgDb || databases[0] || cfg.username
+    const database = cfgDb || databases[0] || ''
     if (!database) return { database: '', tables: [], databases }
     const [tableRows] = await conn.query(`SHOW TABLES FROM ${quoteIdent(database)}`)
     const tableNames = (tableRows as any[]).map((r) => String(Object.values(r)[0]))
@@ -356,7 +345,7 @@ export async function executeQuery(row: ResourceRow, sql: string, database?: str
         insertId: header.insertId ?? null,
         durationMs,
         command,
-        message: `执行成功 · 影响 ${Number(header.affectedRows || 0)} 行${header.info ? ` · ${header.info}` : ''}`,
+        message: `执行成功 · 影响 ${Number(header.affectedRows || 0)} 行`,
       },
     ]
   } catch (err) {
@@ -493,7 +482,7 @@ export async function getTableRows(
       offset,
     }
   } catch (err) {
-    throw mysqlRowsError(err)
+    throw mysqlError(err)
   } finally {
     if (conn) await conn.end().catch(() => undefined)
   }
@@ -530,7 +519,7 @@ export async function insertTableRow(
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), insertId: header.insertId ?? null, message: `已新增 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
-    throw mysqlRowsError(err)
+    throw mysqlError(err)
   } finally {
     if (conn) await conn.end().catch(() => undefined)
   }
@@ -569,7 +558,7 @@ export async function updateTableRow(
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), message: `已更新 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
-    throw mysqlRowsError(err)
+    throw mysqlError(err)
   } finally {
     if (conn) await conn.end().catch(() => undefined)
   }
@@ -605,7 +594,7 @@ export async function deleteTableRow(
     const header = res as any
     return { affectedRows: Number(header.affectedRows || 0), message: `已删除 ${Number(header.affectedRows || 0)} 行` }
   } catch (err) {
-    throw mysqlRowsError(err)
+    throw mysqlError(err)
   } finally {
     if (conn) await conn.end().catch(() => undefined)
   }

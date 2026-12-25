@@ -5,7 +5,6 @@ export interface MetaInfo {
   needsSetup: boolean
   demoMode: boolean
   workspaceName: string
-  version: string
   rpID: string
   secure: boolean
 }

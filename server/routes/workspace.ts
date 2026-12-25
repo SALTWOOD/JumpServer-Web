@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { all, get, getSetting, nowIso, parseJson, run, setSetting } from '../lib/db.js'
 import { requireAdmin, requireUser } from '../lib/auth.js'
-import { badRequest, forbidden, notFound, replyError, clientIp } from '../lib/http.js'
+import { badRequest, notFound, replyError } from '../lib/http.js'
 import { audit } from '../lib/audit.js'
 import { APP_VERSION, DEMO_MODE } from '../config.js'
 import { getEffectiveAccess, toResourceDTO } from '../lib/resources.js'
@@ -36,16 +36,20 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
       const isAdmin = user.role === 'admin'
       const rows = all<any>('SELECT * FROM resources ORDER BY updated_at DESC')
       const accessibleRows = rows.filter((r) => getEffectiveAccess(user, r).channels.length > 0)
-      const byType: Record<ResourceType, number> = { server: 0, storage: 0, database: 0, website: 0 }
+      const byType: Record<ResourceType, number> = { server: 0, storage: 0, database: 0 }
+      const visibleIds = new Set(accessibleRows.map((r) => r.id))
       for (const r of accessibleRows) byType[r.type as ResourceType] = (byType[r.type as ResourceType] || 0) + 1
       const countStatus = (list: any[], s: string) => list.filter((r) => r.status === s).length
-      const scopeRows = isAdmin ? rows : accessibleRows
+      const scopeRows = accessibleRows
 
       const now = new Date()
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
       const trend: DashboardData['sessions']['trend'] = []
       const start7 = startOfToday - 6 * DAY
-      const sessionPool: any[] = isAdmin ? all<any>('SELECT * FROM active_sessions WHERE started_at >= ?', new Date(start7).toISOString()) : all<any>("SELECT * FROM active_sessions WHERE user_id = ? AND started_at >= ?", user.id, new Date(start7).toISOString())
+      const sessionPool = all<any>(
+        'SELECT * FROM active_sessions WHERE started_at >= ?' + (isAdmin ? '' : ' AND user_id = ?'),
+        new Date(start7).toISOString(), ...(isAdmin ? [] : [user.id]),
+      ).filter((s) => visibleIds.has(s.resource_id))
       for (let i = 6; i >= 0; i--) {
         const dayStart = startOfToday - i * DAY
         const dayEnd = dayStart + DAY
@@ -61,10 +65,10 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
           label,
           desktop: count(['desktop']),
           terminal: count(['shell']),
-          data: count(['files', 'sql', 'web']),
+          data: count(['files', 'sql']),
         })
       }
-      const byChannel: Record<string, number> = { desktop: 0, shell: 0, files: 0, sql: 0, web: 0 }
+      const byChannel: Record<string, number> = { desktop: 0, shell: 0, files: 0, sql: 0 }
       for (const s of sessionPool) byChannel[s.channel] = (byChannel[s.channel] || 0) + 1
       const ended = sessionPool.filter((s) => s.status === 'ended' && s.ended_at)
       const avgDurationSeconds = ended.length
@@ -74,8 +78,10 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
       const activeSessions = (isAdmin ? listSessions({ status: 'active', limit: 8 }) : listSessions({ status: 'active', userId: user.id, limit: 8 }))
       const recentAudit = (isAdmin
         ? all<any>('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 7')
-        : all<any>('SELECT * FROM audit_logs WHERE actor_id = ? ORDER BY created_at DESC LIMIT 7', user.id)
-      ).map(auditDTO)
+        : all<any>(`SELECT * FROM audit_logs WHERE actor_id = ? AND target_type = 'resource'
+            AND target_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 7`,
+            user.id, JSON.stringify([...visibleIds]))
+      ).map((row) => isAdmin ? auditDTO(row) : { ...auditDTO(row), detail: '' })
 
       const members = isAdmin
         ? {
@@ -108,7 +114,7 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
         members,
         recentAudit,
         activeSessions,
-        recentResources: rows.slice(0, 4).filter((r) => getEffectiveAccess(user, r).channels.length > 0).map((r) => toResourceDTO(r, user)),
+        recentResources: accessibleRows.slice(0, 4).map((r) => toResourceDTO(r, user)),
       }
       return reply.send(data)
     } catch (err) {
@@ -172,7 +178,7 @@ export async function workspaceRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const session = getSessionDTO(id)
       if (!session) throw notFound('会话不存在')
-      if (user.role !== 'admin' && session.userId !== user.id) throw forbidden('只能结束自己的会话')
+      if (user.role !== 'admin' && session.userId !== user.id) throw notFound('会话不存在')
       if (session.status === 'ended') return reply.send({ ok: true })
       endSession(id, req, user.role === 'admin' && session.userId !== user.id ? `管理员 ${user.name} 终止了会话` : '用户主动结束会话')
       return reply.send({ ok: true })

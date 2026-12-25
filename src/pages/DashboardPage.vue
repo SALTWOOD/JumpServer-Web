@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Boxes, Radio, Timer, Users, ArrowRight, Plus, Activity, ShieldCheck, Layers, ScrollText,
-  Server, CircleStop, Loader2, RefreshCw, TrendingUp, Monitor, Terminal, FolderOpen, HardDrive, Database, Globe2,
+  Server, CircleStop, Loader2, RefreshCw, TrendingUp, Monitor, Terminal, FolderOpen, HardDrive, Database,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -56,7 +56,7 @@ const hoverIdx = ref<number | null>(null)
 const channelRows = computed(() => {
   const by = data.value?.sessions.byChannel || {}
   const total = Object.values(by).reduce((a, b) => a + b, 0)
-  return (['desktop', 'shell', 'files', 'sql', 'web'] as Channel[]).map((c) => ({
+  return (['desktop', 'shell', 'files', 'sql'] as Channel[]).map((c) => ({
     channel: c,
     label: CHANNEL_META[c].label,
     short: CHANNEL_META[c].short,
@@ -67,10 +67,10 @@ const channelRows = computed(() => {
 })
 
 const typeRows = computed(() => {
-  const by = data.value?.resources.byType || ({ server: 0, storage: 0, database: 0, website: 0 } as Record<ResourceType, number>)
+  const by = data.value?.resources.byType || ({ server: 0, storage: 0, database: 0 } as Record<ResourceType, number>)
   const total = Object.values(by).reduce((a, b) => a + b, 0)
-  const icons: Record<ResourceType, any> = { server: Server, storage: HardDrive, database: Database, website: Globe2 }
-  return (['server', 'storage', 'database', 'website'] as ResourceType[]).map((t) => ({
+  const icons: Record<ResourceType, any> = { server: Server, storage: HardDrive, database: Database }
+  return (['server', 'storage', 'database'] as ResourceType[]).map((t) => ({
     type: t,
     label: TYPE_META[t].label,
     count: by[t] || 0,
@@ -99,7 +99,7 @@ async function endSession(s: SessionDTO) {
 }
 
 function openSession(s: SessionDTO) {
-  const modeMap: Record<string, string> = { shell: 'terminal', files: 'files', sql: 'sql', web: 'web' }
+  const modeMap: Record<string, string> = { shell: 'terminal', files: 'files', sql: 'sql' }
   if (s.channel === 'desktop') router.push(`/app/resources/${s.resourceId}`)
   else if (modeMap[s.channel]) router.push(`/workspace/${s.resourceId}/${modeMap[s.channel]}`)
 }

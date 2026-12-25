@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Monitor, Terminal, FolderOpen, Database, Globe2 } from 'lucide-vue-next'
+import { Monitor, Terminal, FolderOpen, Database } from 'lucide-vue-next'
 import type { Channel } from '@shared/types'
 import { protocolTone } from '@/lib/labels'
 
@@ -8,7 +8,7 @@ const props = withDefaults(
   defineProps<{ protocol: string; protocolLabel: string; channel?: Channel; size?: 'sm' | 'md'; subtle?: boolean }>(),
   { size: 'sm', subtle: false },
 )
-const icons: Record<string, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database, web: Globe2 }
+const icons: Record<string, any> = { desktop: Monitor, shell: Terminal, files: FolderOpen, sql: Database }
 const icon = computed(() => {
   if (props.channel) return icons[props.channel]
   if (props.protocol === 'sftp') return FolderOpen

@@ -14,7 +14,6 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
-import http from 'node:http'
 import WebSocket from 'ws'
 
 // --- Environment must be set BEFORE importing server modules (config reads env at import time)
@@ -249,7 +248,7 @@ try {
 
     const meta = parse(await anon.req('GET', '/api/meta'))
     check('GET /api/meta reports demo mode + seeded workspace', meta.demoMode === true && meta.needsSetup === false, JSON.stringify(meta).slice(0, 180))
-    check('meta exposes rpID + version', typeof meta.rpID === 'string' && !!meta.rpID && typeof meta.version === 'string')
+    check('meta exposes rpID without version', typeof meta.rpID === 'string' && !!meta.rpID && !('version' in meta))
 
     const dash = await anon.req('GET', '/api/dashboard')
     check('unauthenticated /api/dashboard → 401', dash.statusCode === 401, `got ${dash.statusCode}`)
@@ -263,15 +262,15 @@ try {
     const evil = await anon.req('POST', '/api/demo/login', { payload: { role: 'admin' }, origin: 'http://evil.example' })
     check('cross-origin mutating request rejected (CSRF)', evil.statusCode === 403 && parse(evil).code === 'csrf_origin_mismatch', evil.body.slice(0, 120))
 
-    // Auth guards on the storage API; database / website endpoints are still absent
+    // Authentication and removed routes
     const oldStorage = await anon.req('GET', '/api/storage/res_backup_s3/list')
     check('unauthenticated storage API → 401', oldStorage.statusCode === 401, `got ${oldStorage.statusCode}`)
     const oldDb = await anon.req('GET', '/api/db/res_order_db/schema')
     check('unauthenticated database API → 401', oldDb.statusCode === 401, `got ${oldDb.statusCode}`)
     const oldSite = await anon.req('GET', '/gateway/site/res_wiki_site/')
-    check('unauthenticated website proxy → redirect to login', oldSite.statusCode === 302 && String(oldSite.headers.location).startsWith('/login'), `got ${oldSite.statusCode} ${oldSite.headers.location}`)
+    check('removed gateway returns 404', oldSite.statusCode === 404)
     const oldSiteApi = await anon.req('GET', '/api/sites/res_wiki_site/session')
-    check('unauthenticated site session API → 401', oldSiteApi.statusCode === 401, `got ${oldSiteApi.statusCode}`)
+    check('removed site session API returns 404', oldSiteApi.statusCode === 404)
   }
 
   // =========================================================================
@@ -308,16 +307,16 @@ try {
   {
     const dash = await admin.req('GET', '/api/dashboard')
     const d = parse(dash)
-    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 10, `total=${d.resources?.total}`)
-    check('resource type map reports all 4 types', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && d.resources?.byType?.database === 2 && d.resources?.byType?.website === 2 && Object.keys(d.resources.byType).length === 4, JSON.stringify(d.resources?.byType))
+    check('admin dashboard loads with seeded resources', dash.statusCode === 200 && d.resources?.total === 8, `total=${d.resources?.total}`)
+    check('resource type map reports all 3 types', d.resources?.byType?.server === 4 && d.resources?.byType?.storage === 2 && d.resources?.byType?.database === 2 && Object.keys(d.resources.byType).length === 3, JSON.stringify(d.resources?.byType))
     check('7-day session trend present', Array.isArray(d.sessions?.trend) && d.sessions.trend.length === 7)
-    check('session channel counters include sql + web', ['desktop', 'shell', 'files', 'sql', 'web'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell,sql,web', JSON.stringify(d.sessions?.byChannel))
+    check('session channel counters include sql', ['desktop', 'shell', 'files', 'sql'].every((k) => typeof d.sessions?.byChannel?.[k] === 'number') && Object.keys(d.sessions.byChannel).sort().join(',') === 'desktop,files,shell,sql', JSON.stringify(d.sessions?.byChannel))
     check('member stats visible to admin', d.members?.total >= 4 && typeof d.members?.passkeys === 'number')
     check('active sessions list populated', Array.isArray(d.activeSessions) && d.activeSessions.length >= 2)
 
     const list = await admin.req('GET', '/api/resources')
     const body = parse(list)
-    check('GET /api/resources admin → 10 seeded resources across 4 types', list.statusCode === 200 && body.resources.length === 10 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2 && body.resources.filter((r: any) => r.type === 'database').length === 2 && body.resources.filter((r: any) => r.type === 'website').length === 2, list.body.slice(0, 160))
+    check('GET /api/resources admin → 8 seeded resources across 3 types', list.statusCode === 200 && body.resources.length === 8 && body.resources.filter((r: any) => r.type === 'server').length === 4 && body.resources.filter((r: any) => r.type === 'storage').length === 2 && body.resources.filter((r: any) => r.type === 'database').length === 2, list.body.slice(0, 160))
     const raw = list.body
     check('admin API response never leaks vault plaintext', !raw.includes('demo-rustdesk') && !raw.includes('demo-ssh-pass') && !raw.includes('demo-fin-rd-pass'))
 
@@ -340,8 +339,7 @@ try {
     check('database secrets never appear in list', !list.body.includes('demo-mysql'))
     const analyticsDb = body.resources.find((r: any) => r.id === 'res_analytics_db')
     check('res_analytics_db seeded with ssl + maintenance status', analyticsDb?.config?.database === 'analytics' && analyticsDb?.config?.ssl === true && analyticsDb?.status === 'maintenance')
-    const wikiSite = body.resources.find((r: any) => r.id === 'res_wiki_site')
-    check('res_wiki_site is a demo website with whitelist + web channel', wikiSite?.type === 'website' && wikiSite?.config?.url === 'demo://ops-portal' && wikiSite?.config?.allowedHosts?.join(',') === '*.demo.local' && wikiSite?.sessions?.length === 1 && wikiSite.sessions[0].channel === 'web' && wikiSite.sessions[0].protocol === 'http-proxy', JSON.stringify(wikiSite?.config)?.slice(0, 180))
+    check('removed resource type rejected', (await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'removed', config: {} } })).statusCode === 400)
 
     const detail = await admin.req('GET', '/api/resources/res_web01')
     const det = parse(detail)
@@ -553,7 +551,7 @@ try {
     check('WOL without MAC → 400 mac_missing', noMacRes.statusCode === 400 && parse(noMacRes).code === 'mac_missing', noMacRes.body.slice(0, 160))
 
     const deniedWol = await member.req('POST', `/api/resources/${wolId}/wol`)
-    check('member without grant cannot WOL → 403', deniedWol.statusCode === 403, `got ${deniedWol.statusCode}`)
+    check('member without grant cannot WOL → 404', deniedWol.statusCode === 404, `got ${deniedWol.statusCode}`)
 
     const grantWol = await admin.req('POST', '/api/access/grants', { payload: { resourceId: wolId, subjectType: 'user', subjectId: 'usr_chen', channels: ['desktop'] } })
     check('grant desktop access to WOL resource', grantWol.statusCode === 200)
@@ -663,7 +661,12 @@ try {
     check('DELETE grant succeeds', revoked.statusCode === 200 && parse(revoked).ok === true)
     const afterRevoke = await member.req('GET', '/api/resources')
     const revokedQa = parse(afterRevoke).resources.find((r: any) => r.id === testResourceId)
-    check('channels for QA resource become empty after revoke', !!revokedQa && revokedQa.access.channels.length === 0, JSON.stringify(revokedQa?.access))
+    check('revoked resource disappears from member list', !revokedQa)
+    for (const suffix of ['', '/sessions']) {
+      const hidden = await member.req('GET', `/api/resources/${testResourceId}${suffix}`)
+      check('revoked resource returns 404 ' + suffix, hidden.statusCode === 404)
+    }
+    check('dashboard hides revoked resource', !(await member.req('GET', '/api/dashboard')).body.includes(testResourceId))
   }
 
   // =========================================================================
@@ -672,14 +675,14 @@ try {
   {
     const list = await member.req('GET', '/api/files/res_web01/list')
     const l = parse(list)
-    check('member lists demo SFTP root', list.statusCode === 200 && l.demo === true && l.protocol === 'sftp' && l.path === '/srv', list.body.slice(0, 180))
+    check('member lists demo SFTP root', list.statusCode === 200 && l.demo === true && l.protocol === 'sftp' && l.path === '/', list.body.slice(0, 180))
     check('root contains seeded files', Array.isArray(l.entries) && l.entries.some((e: any) => e.name === 'README.md'))
 
-    const escape = await member.req('GET', '/api/files/res_web01/list?path=/etc')
+    const escape = await member.req('GET', '/api/files/res_web01/list?path=/../etc')
     check('SFTP path outside rootPath is rejected → 403', escape.statusCode === 403, `got ${escape.statusCode}`)
 
-    const mkdir = await member.req('POST', '/api/files/res_web01/mkdir', { payload: { path: '/srv/qa-dir' } })
-    check('mkdir /srv/qa-dir → 200', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir', mkdir.body.slice(0, 180))
+    const mkdir = await member.req('POST', '/api/files/res_web01/mkdir', { payload: { path: '/qa-dir' } })
+    check('mkdir /qa-dir → 200', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir', mkdir.body.slice(0, 180))
 
     const boundary = '----JumpBoundary' + Date.now()
     const fileContent = 'jump-e2e-ok'
@@ -688,36 +691,36 @@ try {
       Buffer.from(fileContent, 'utf8'),
       Buffer.from(`\r\n--${boundary}--\r\n`),
     ])
-    const upload = await member.req('POST', '/api/files/res_web01/upload?path=/srv/qa-dir', {
+    const upload = await member.req('POST', '/api/files/res_web01/upload?path=/qa-dir', {
       payload: multipartBody,
       headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
     })
-    check('multipart upload qa-note.txt → 200', upload.statusCode === 200 && parse(upload).entry?.path === '/srv/qa-dir/qa-note.txt', upload.body.slice(0, 200))
+    check('multipart upload qa-note.txt → 200', upload.statusCode === 200 && parse(upload).entry?.path === '/qa-dir/qa-note.txt', upload.body.slice(0, 200))
 
-    const listing = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    const listing = await member.req('GET', '/api/files/res_web01/list?path=/qa-dir')
     check('uploaded file appears in listing', listing.statusCode === 200 && parse(listing).entries.some((e: any) => e.name === 'qa-note.txt' && e.size === fileContent.length))
 
-    const download = await member.req('GET', '/api/files/res_web01/download?path=/srv/qa-dir/qa-note.txt')
+    const download = await member.req('GET', '/api/files/res_web01/download?path=/qa-dir/qa-note.txt')
     check('download returns exact file content', download.statusCode === 200 && download.body === fileContent, `status=${download.statusCode} body=${download.body.slice(0, 60)}`)
 
-    const inline = await member.req('GET', '/api/files/res_web01/download?path=/srv/qa-dir/qa-note.txt&inline=1')
+    const inline = await member.req('GET', '/api/files/res_web01/download?path=/qa-dir/qa-note.txt&inline=1')
     check('inline download sets inline content-disposition', inline.statusCode === 200 && String(inline.headers['content-disposition']).startsWith('inline;'))
 
-    const rename = await member.req('POST', '/api/files/res_web01/rename', { payload: { from: '/srv/qa-dir/qa-note.txt', to: '/srv/qa-dir/moved.txt' } })
+    const rename = await member.req('POST', '/api/files/res_web01/rename', { payload: { from: '/qa-dir/qa-note.txt', to: '/qa-dir/moved.txt' } })
     check('rename file → 200', rename.statusCode === 200 && parse(rename).ok === true, rename.body.slice(0, 160))
 
-    const afterRename = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    const afterRename = await member.req('GET', '/api/files/res_web01/list?path=/qa-dir')
     check('renamed file visible, old name gone', afterRename.statusCode === 200 && parse(afterRename).entries.some((e: any) => e.name === 'moved.txt') && !parse(afterRename).entries.some((e: any) => e.name === 'qa-note.txt'))
 
-    const del = await member.req('DELETE', '/api/files/res_web01?path=/srv/qa-dir')
+    const del = await member.req('DELETE', '/api/files/res_web01?path=/qa-dir')
     check('delete directory recursively → 200', del.statusCode === 200 && parse(del).ok === true, del.body.slice(0, 160))
-    const afterDel = await member.req('GET', '/api/files/res_web01/list?path=/srv/qa-dir')
+    const afterDel = await member.req('GET', '/api/files/res_web01/list?path=/qa-dir')
     check('deleted directory → 404', afterDel.statusCode === 404)
 
     // Seeded RustDesk-protocol resource in demo mode still uses the sandbox FS
     const coreList = await member.req('GET', '/api/files/res_core01/list')
     const cl = parse(coreList)
-    check('demo resource with RustDesk files uses built-in sandbox', coreList.statusCode === 200 && cl.demo === true && cl.protocol === 'rustdesk' && cl.path === '/opt/core', coreList.body.slice(0, 180))
+    check('demo resource with RustDesk files uses built-in sandbox', coreList.statusCode === 200 && cl.demo === true && cl.protocol === 'rustdesk' && cl.path === '/', coreList.body.slice(0, 180))
     check('sandbox root lists config.yml', cl.entries?.some((e: any) => e.name === 'config.yml'))
   }
 
@@ -728,17 +731,23 @@ try {
     // --- Member scope: res_backup_s3 granted (ops + direct), res_assets_dav not granted to member
     const s3List = await member.req('GET', '/api/storage/res_backup_s3/list')
     const s3b = parse(s3List)
-    check('granted member lists seeded S3 pool', s3List.statusCode === 200 && s3b.protocol === 's3' && s3b.demo === true && s3b.path === '/jump-archive' && s3b.buckets?.some((b: any) => b.name === 'jump-archive'), s3List.body.slice(0, 220))
+    check('single bucket is a virtual root', s3List.statusCode === 200 && s3b.protocol === 's3' && s3b.demo && s3b.path === '/' && !s3List.body.includes('jump-archive') && !s3b.buckets)
     check('S3 root shows seeded objects and prefixes', s3b.entries?.some((e: any) => e.name === 'README.txt' && e.type === 'file') && s3b.entries?.some((e: any) => e.name === 'prod-web-01' && e.type === 'dir'), JSON.stringify(s3b.entries?.map((e: any) => e.name)))
 
-    const s3Sub = parse(await member.req('GET', '/api/storage/res_backup_s3/list?path=/jump-archive/prod-web-01/2026-12-24'))
+    const s3Sub = parse(await member.req('GET', '/api/storage/res_backup_s3/list?path=/prod-web-01/2026-12-24'))
     check('S3 prefix listing returns nested snapshot files', s3Sub.entries?.some((e: any) => e.name === 'manifest.json') && s3Sub.entries?.some((e: any) => e.name === 'db-2026-12-24.sql.gz'))
 
-    const s3outside = await member.req('GET', '/api/storage/res_backup_s3/list?path=/db-snapshots')
+    const s3outside = await member.req('GET', '/api/storage/res_backup_s3/list?path=/../db-snapshots')
     check('S3 bucket confinement rejects other buckets → 403', s3outside.statusCode === 403, `got ${s3outside.statusCode}`)
 
     const davDenied = await member.req('GET', '/api/storage/res_assets_dav/list')
-    check('member without files grant cannot list WebDAV pool → 403', davDenied.statusCode === 403 && parse(davDenied).code === 'channel_forbidden', davDenied.body.slice(0, 140))
+    check('member without files grant cannot list WebDAV pool → 404', davDenied.statusCode === 404, davDenied.body.slice(0, 140))
+    const davGrant = await admin.req('POST', '/api/access/grants', {
+      payload: { resourceId: 'res_assets_dav', subjectType: 'user', subjectId: 'usr_chen', channels: ['files'] },
+    })
+    const virtualDav = await member.req('GET', '/api/storage/res_assets_dav/list')
+    check('WebDAV base directory is hidden', virtualDav.statusCode === 200 && parse(virtualDav).path === '/' && !virtualDav.body.includes('/assets/'))
+    await admin.req('DELETE', `/api/access/grants/${parse(davGrant).grant.id}`)
 
     // --- WebDAV (admin) CRUD on demo sandbox
     const davList = await admin.req('GET', '/api/storage/res_assets_dav/list')
@@ -828,11 +837,11 @@ try {
   // =========================================================================
   {
     const deniedSchema = await member.req('GET', '/api/db/res_order_db/schema')
-    check('member without sql grant cannot read schema → 403', deniedSchema.statusCode === 403 && parse(deniedSchema).code === 'channel_forbidden', deniedSchema.body.slice(0, 140))
+    check('member without sql grant cannot read schema → 404', deniedSchema.statusCode === 404, deniedSchema.body.slice(0, 140))
     const deniedQuery = await member.req('POST', '/api/db/res_order_db/query', { payload: { sql: 'SELECT 1' } })
-    check('member without sql grant cannot run SQL → 403', deniedQuery.statusCode === 403, `got ${deniedQuery.statusCode}`)
+    check('member without sql grant cannot run SQL → 404', deniedQuery.statusCode === 404, `got ${deniedQuery.statusCode}`)
     const deniedRows = await member.req('GET', '/api/db/res_order_db/rows?table=orders')
-    check('member without sql grant cannot read rows → 403', deniedRows.statusCode === 403, `got ${deniedRows.statusCode}`)
+    check('member without sql grant cannot read rows → 404', deniedRows.statusCode === 404, `got ${deniedRows.statusCode}`)
 
     // ---- Schema ----
     const schemaRes = await admin.req('GET', '/api/db/res_order_db/schema')
@@ -951,216 +960,6 @@ try {
   }
 
   // =========================================================================
-  section('9. Website resources (whitelist proxy, cookies/storage, demo sites)')
-  // =========================================================================
-  {
-    const upstreamRequests: string[] = []
-    const upstream = http.createServer((req, res) => {
-      const u = new URL(req.url || '/', 'http://upstream.local')
-      const chunks: Buffer[] = []
-      req.on('data', (c) => chunks.push(Buffer.from(c)))
-      req.on('end', () => {
-        upstreamRequests.push(`${req.method} ${u.pathname}`)
-        const body = Buffer.concat(chunks).toString('utf8')
-        if (u.pathname === '/') {
-          res.writeHead(200, {
-            'content-type': 'text/html; charset=utf-8',
-            'set-cookie': ['sid=up01; Path=/; HttpOnly', 'theme=light; Path=/'],
-          })
-          res.end(`<!doctype html><html><head><link rel="stylesheet" href="/site.css"></head><body><a href="/page2">p2</a><img src="http://localhost:${upstreamPort}/alt.png"><a href="http://localhost:${upstreamPort}/alt-page">alt</a><a href="http://evil.example/x">evil</a><form action="/submit" method="post"><input name="q"></form></body></html>`)
-          return
-        }
-        if (u.pathname === '/page2') {
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-          res.end('<html><body>page2 ok</body></html>')
-          return
-        }
-        if (u.pathname === '/alt-page') {
-          res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ alt: true, host: req.headers.host || '', cookie: req.headers.cookie || '' }))
-          return
-        }
-        if (u.pathname === '/site.css') {
-          res.writeHead(200, { 'content-type': 'text/css' })
-          res.end('body{background:url(/bg.png)}')
-          return
-        }
-        if (u.pathname === '/set-cookie') {
-          res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'jar=jarval; Path=/' })
-          res.end(JSON.stringify({ ok: true }))
-          return
-        }
-        if (u.pathname === '/api/echo') {
-          res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ cookie: req.headers.cookie || '', auth: req.headers.authorization || '', host: req.headers.host || '', url: req.url || '', method: req.method, body }))
-          return
-        }
-        if (u.pathname === '/redir-ok') {
-          res.writeHead(302, { location: '/page2' })
-          res.end()
-          return
-        }
-        if (u.pathname === '/redir-evil') {
-          res.writeHead(302, { location: 'http://evil.example/secret' })
-          res.end()
-          return
-        }
-        res.writeHead(404, { 'content-type': 'text/plain' })
-        res.end('not found')
-      })
-    })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()))
-    const upstreamPort = (upstream.address() as any).port as number
-    const upBase = `http://127.0.0.1:${upstreamPort}`
-    const b64url = (v: string) => Buffer.from(v, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-
-    try {
-      // ---- Validation: default-deny whitelist ----
-      const noUrl = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-nourl', config: { allowedHosts: ['127.0.0.1'] } } })
-      check('website without url rejected → 400', noUrl.statusCode === 400, `got ${noUrl.statusCode}`)
-      const badScheme = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-ftp', config: { url: 'ftp://127.0.0.1/', allowedHosts: ['127.0.0.1'] } } })
-      check('website ftp url rejected → 400', badScheme.statusCode === 400, `got ${badScheme.statusCode}`)
-      const credUrl = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-cred', config: { url: 'http://u:p@127.0.0.1/', allowedHosts: ['127.0.0.1'] } } })
-      check('website url with embedded credentials rejected → 400', credUrl.statusCode === 400, `got ${credUrl.statusCode}`)
-      const noHosts = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-nohosts', config: { url: upBase } } })
-      check('website without allowedHosts rejected → 400 allowed_hosts_required', noHosts.statusCode === 400 && parse(noHosts).code === 'allowed_hosts_required', noHosts.body.slice(0, 160))
-      const wrongHost = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-wronghost', config: { url: upBase, allowedHosts: ['corp.example'] } } })
-      check('entry host must be covered by whitelist → 400 entry_host_not_allowed', wrongHost.statusCode === 400 && parse(wrongHost).code === 'entry_host_not_allowed', wrongHost.body.slice(0, 180))
-      const badPattern = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-badpattern', config: { url: upBase, allowedHosts: ['*'] } } })
-      check('invalid whitelist pattern rejected → 400', badPattern.statusCode === 400, `got ${badPattern.statusCode}`)
-      const wildcardOk = await admin.req('POST', '/api/resources', { payload: { type: 'website', name: 'qa-web-wild', config: { url: 'https://app.corp.example/', allowedHosts: ['*.corp.example'] } } })
-      const wildId = parse(wildcardOk).resource?.id || ''
-      if (wildId) cleanupResourceIds.push(wildId)
-      check('wildcard whitelist *.corp.example covers app.corp.example', wildcardOk.statusCode === 200 && parse(wildcardOk).resource?.config?.allowedHosts?.join(',') === '*.corp.example', wildcardOk.body.slice(0, 180))
-
-      // ---- Create real proxied site with whitelist + Basic credentials ----
-      const webPass = 'web-basic-pass-123'
-      const created = await admin.req('POST', '/api/resources', {
-        payload: {
-          type: 'website',
-          name: 'qa-intranet-web',
-          description: 'QA 网站代理',
-          config: { url: upBase, allowedHosts: ['127.0.0.1', 'localhost'] },
-          secrets: { website: { slot: 'website', kind: 'basic', username: 'webuser', password: webPass } },
-        },
-      })
-      const webId = parse(created).resource?.id || ''
-      cleanupResourceIds.push(webId)
-      const wcfg = parse(created).resource?.config
-      check('website resource created with whitelist + basic secret slot', created.statusCode === 200 && wcfg?.url === upBase && wcfg?.allowedHosts?.join(',') === '127.0.0.1,localhost' && parse(created).resource?.secretSlots?.[0]?.slot === 'website' && parse(created).resource?.secretSlots?.[0]?.kind === 'basic' && !created.body.includes(webPass) && !created.body.includes('webuser'), created.body.slice(0, 240))
-
-      // ---- Access control ----
-      const memberDenied = await member.req('GET', `/gateway/site/${webId}/`)
-      check('member without web grant is blocked → 403', memberDenied.statusCode === 403, `got ${memberDenied.statusCode}`)
-      const memberSessionDenied = await member.req('GET', `/api/sites/${webId}/session`)
-      check('member without web grant cannot read site session → 403', memberSessionDenied.statusCode === 403 && parse(memberSessionDenied).code === 'channel_forbidden', memberSessionDenied.body.slice(0, 140))
-      const grantWeb = await admin.req('POST', '/api/access/grants', { payload: { resourceId: webId, subjectType: 'user', subjectId: 'usr_chen', channels: ['web'] } })
-      check('grant web channel to member', grantWeb.statusCode === 200 && parse(grantWeb).grant?.channels?.join(',') === 'web')
-      const wrongChannel = await admin.req('POST', '/api/access/grants', { payload: { resourceId: webId, subjectType: 'user', subjectId: 'usr_zhou', channels: ['files'] } })
-      check('website rejects non-web channels in grants → 400', wrongChannel.statusCode === 400, `got ${wrongChannel.statusCode}`)
-
-      // ---- HTML rewriting + injected runtime (admin) ----
-      const page = await admin.req('GET', `/gateway/site/${webId}/`)
-      const html = page.body
-      check('proxied HTML loads through Jump gateway', page.statusCode === 200 && String(page.headers['content-type']).includes('text/html'), `status=${page.statusCode}`)
-      check('gateway response is embeddable (no frame deny / CSP from Jump)', !page.headers['x-frame-options'] && !String(page.headers['content-security-policy'] || '').includes('frame-ancestors'), JSON.stringify({ xf: page.headers['x-frame-options'], csp: page.headers['content-security-policy'] }))
-      check('HTML injects runtime + session sync endpoints', html.includes('window.__JUMP_DATA__') && html.includes('/__jump/storage') && html.includes('/__jump/cookie') && html.includes(`/gateway/site/${webId}`))
-      check('root-relative links/assets rewritten to gateway prefix', html.includes(`/gateway/site/${webId}/site.css`) && html.includes(`/gateway/site/${webId}/page2`))
-      const altMatch = html.match(new RegExp(`/gateway/site/${webId}/__xh/[A-Za-z0-9_-]+/alt-page`))
-      check('absolute URL on another whitelisted host rewritten to __xh proxy path', !!altMatch, html.slice(0, 300))
-      check('non-whitelisted absolute link left untouched (never proxied)', html.includes('http://evil.example/x'))
-      check('form action rewritten to gateway prefix', html.includes(`action="/gateway/site/${webId}/submit"`))
-
-      const css = await admin.req('GET', `/gateway/site/${webId}/site.css`)
-      check('proxied CSS rewrites url() references via gateway', css.statusCode === 200 && String(css.headers['content-type']).includes('text/css') && css.body.includes(`/gateway/site/${webId}/bg.png`), css.body.slice(0, 120))
-
-      // ---- Alternate allowed host + whitelist rejection ----
-      const altPage = await admin.req('GET', altMatch![0], { headers: { accept: 'application/json' } })
-      const altJson = parse(altPage)
-      check('alternate allowed host is proxied through Jump backend', altPage.statusCode === 200 && altJson.alt === true && String(altJson.host).includes(`localhost:${upstreamPort}`), altPage.body.slice(0, 160))
-      const blockedAlt = await admin.req('GET', `/gateway/site/${webId}/__xh/${b64url('http://evil.example')}/x`, { headers: { accept: 'application/json' } })
-      check('alternate host outside whitelist blocked → 403 host_not_allowed', blockedAlt.statusCode === 403 && parse(blockedAlt).code === 'host_not_allowed', blockedAlt.body.slice(0, 160))
-
-      // ---- Redirect handling ----
-      const redirOk = await admin.req('GET', `/gateway/site/${webId}/redir-ok`)
-      check('allowed redirect rewritten back to gateway path', redirOk.statusCode === 302 && String(redirOk.headers.location).startsWith(`/gateway/site/${webId}`) && String(redirOk.headers.location).includes('/page2'), `loc=${redirOk.headers.location}`)
-      const redirEvil = await admin.req('GET', `/gateway/site/${webId}/redir-evil`, { headers: { accept: 'application/json' } })
-      check('redirect to non-whitelisted host blocked → 403 host_not_allowed', redirEvil.statusCode === 403 && parse(redirEvil).code === 'host_not_allowed', redirEvil.body.slice(0, 160))
-      check('blocked redirect never followed to evil host path', !upstreamRequests.some((r) => r.endsWith('/secret')))
-
-      // ---- Cookie jar, Basic auth header, POST forwarding ----
-      const setCookie = await admin.req('GET', `/gateway/site/${webId}/set-cookie`)
-      check('upstream response with Set-Cookie relayed', setCookie.statusCode === 200)
-      const echo = parse(await admin.req('GET', `/gateway/site/${webId}/api/echo`, { headers: { accept: 'application/json' } }))
-      const basicExpected = 'Basic ' + Buffer.from(`webuser:${webPass}`).toString('base64')
-      check('cookie jar injects stored cookies upstream', String(echo.cookie).includes('jar=jarval') && String(echo.cookie).includes('sid=up01'), String(echo.cookie))
-      check('Basic auth secret injected upstream (never sent to browser)', echo.auth === basicExpected)
-      check('upstream receives original Host header', String(echo.host).includes(`127.0.0.1:${upstreamPort}`), String(echo.host))
-      const postEcho = await admin.req('POST', `/gateway/site/${webId}/api/echo`, { payload: { hello: 'world' }, headers: { accept: 'application/json', 'content-type': 'application/json' } })
-      const postJson = parse(postEcho)
-      check('POST body forwarded to upstream (JSON)', postEcho.statusCode === 200 && postJson.method === 'POST' && String(postJson.body).includes('world'), postEcho.body.slice(0, 180))
-
-      // ---- Session inspector (masked secrets) + reset ----
-      const sessRes = await admin.req('GET', `/api/sites/${webId}/session`)
-      const sess = parse(sessRes)
-      const jarCookie = sess.cookies?.find((c: any) => c.name === 'jar')
-      const sidCookie = sess.cookies?.find((c: any) => c.name === 'sid')
-      check('site session inspector lists server-side cookies', sessRes.statusCode === 200 && jarCookie?.domain === '127.0.0.1' && jarCookie?.size === 6 && sess.allowedHosts?.join(',') === '127.0.0.1,localhost' && sess.url === upBase, sessRes.body.slice(0, 260))
-      check('session inspector masks cookie values and hides httpOnly', jarCookie?.valuePreview !== 'jarval' && sidCookie?.httpOnly === true && sidCookie?.valuePreview === '••••••')
-      check('session inspector response contains no cookie/auth plaintext', !sessRes.body.includes('jarval') && !sessRes.body.includes('up01') && !sessRes.body.includes(webPass) && !sessRes.body.includes('webuser'))
-      const resetSite = await admin.req('POST', `/api/sites/${webId}/reset`)
-      check('site session reset clears cookies/storage', resetSite.statusCode === 200 && parse(await admin.req('GET', `/api/sites/${webId}/session`)).cookies?.length === 0)
-      const echoAfterReset = parse(await admin.req('GET', `/gateway/site/${webId}/api/echo`, { headers: { accept: 'application/json' } }))
-      check('reset cookies no longer sent upstream (Basic auth still injected)', !String(echoAfterReset.cookie).includes('jar=jarval') && echoAfterReset.auth === basicExpected, String(echoAfterReset.cookie))
-
-      // ---- PATCH whitelist removes alternate host → blocked ----
-      const patchWhitelist = await admin.req('PATCH', `/api/resources/${webId}`, { payload: { config: { url: upBase, allowedHosts: ['127.0.0.1'] } } })
-      check('PATCH website whitelist keeps basic secret', patchWhitelist.statusCode === 200 && parse(patchWhitelist).resource?.config?.allowedHosts?.join(',') === '127.0.0.1' && parse(patchWhitelist).resource?.secretSlots?.[0]?.configured === true && !patchWhitelist.body.includes(webPass), patchWhitelist.body.slice(0, 180))
-      const altBlockedAfterPatch = await admin.req('GET', `/gateway/site/${webId}/__xh/${b64url(`http://localhost:${upstreamPort}`)}/alt-page`, { headers: { accept: 'application/json' } })
-      check('alternate host removed from whitelist is now blocked', altBlockedAfterPatch.statusCode === 403 && parse(altBlockedAfterPatch).code === 'host_not_allowed')
-
-      // ---- Probe + member access after grant ----
-      const tested = await admin.req('POST', `/api/resources/${webId}/test`)
-      check('website health probe reaches configured site', tested.statusCode === 200 && /HTTP 200/.test(parse(tested).message || ''), tested.body.slice(0, 160))
-      const memberPage = await member.req('GET', `/gateway/site/${webId}/`)
-      check('granted member loads proxied site', memberPage.statusCode === 200 && memberPage.body.includes('window.__JUMP_DATA__'))
-      const memberDetail = await member.req('GET', `/api/resources/${webId}`)
-      check('member resource view hides website config/credentials', memberDetail.statusCode === 200 && parse(memberDetail).resource?.config === null && !memberDetail.body.includes(webPass) && !memberDetail.body.includes('webuser'), memberDetail.body.slice(0, 180))
-
-      // ---- Built-in demo websites ----
-      const demoPage = await member.req('GET', '/gateway/site/res_wiki_site/')
-      check('member loads demo intranet site through proxy', demoPage.statusCode === 200 && String(demoPage.headers['content-type']).includes('text/html') && demoPage.body.includes('Nebula 运维门户') && demoPage.body.includes('window.__JUMP_DATA__') && demoPage.body.includes('/gateway/site/res_wiki_site/'), demoPage.body.slice(0, 180))
-      check('demo HTML rewritten (css/js via gateway, not internal demo path)', demoPage.body.includes('/gateway/site/res_wiki_site/style.css') && demoPage.body.includes('/gateway/site/res_wiki_site/app.js') && !demoPage.body.includes('/demo-sites/'))
-      const demoCss = await member.req('GET', '/gateway/site/res_wiki_site/style.css')
-      check('demo site stylesheet served through proxy', demoCss.statusCode === 200 && String(demoCss.headers['content-type']).includes('text/css') && demoCss.body.includes('font-family'))
-      const demoApi = await member.req('GET', '/gateway/site/res_wiki_site/api/status', { headers: { accept: 'application/json' } })
-      check('demo site JSON endpoint proxied unchanged', demoApi.statusCode === 200 && parse(demoApi).ok === true && parse(demoApi).site === 'ops-portal', demoApi.body.slice(0, 140))
-      const guide = await member.req('GET', '/gateway/site/res_wiki_site/guide')
-      check('demo sub-page routed correctly', guide.statusCode === 200 && guide.body.includes('使用说明'))
-
-      const storeSync = await member.req('PUT', '/gateway/site/res_wiki_site/__jump/storage', { payload: { op: 'set', key: 'jump.theme', value: 'dark' } })
-      check('proxy storage sync endpoint → 204', storeSync.statusCode === 204, `got ${storeSync.statusCode}`)
-      const cookieSync = await member.req('POST', '/gateway/site/res_wiki_site/__jump/cookie', { payload: { cookie: 'jump_test=abc123', host: 'ops-portal.demo.local' } })
-      check('proxy cookie sync endpoint → 204', cookieSync.statusCode === 204, `got ${cookieSync.statusCode}`)
-      const demoSession = parse(await member.req('GET', '/api/sites/res_wiki_site/session'))
-      check('site session inspector returns synced storage', demoSession.storage?.some((x: any) => x.key === 'jump.theme' && x.value === 'dark'), JSON.stringify(demoSession).slice(0, 180))
-      check('site session inspector returns server-side cookie (masked)', demoSession.cookies?.some((c: any) => c.name === 'jump_test' && c.size === 6 && c.valuePreview !== 'abc123'), JSON.stringify(demoSession.cookies).slice(0, 180))
-      check('site session DTO reports whitelist + demo url', demoSession.url === 'demo://ops-portal' && demoSession.allowedHosts?.join(',') === '*.demo.local')
-      const resetDemo = await member.req('POST', '/api/sites/res_wiki_site/reset')
-      check('POST /api/sites/:id/reset clears session data', resetDemo.statusCode === 200 && parse(resetDemo).ok === true)
-      const afterResetDemo = parse(await member.req('GET', '/api/sites/res_wiki_site/session'))
-      check('storage + cookies emptied after reset', afterResetDemo.storage.length === 0 && afterResetDemo.cookies.length === 0)
-
-      const ticketDenied = await member.req('GET', '/api/sites/res_ticket_site/session')
-      check('member can inspect another granted demo site (ops has web on both)', ticketDenied.statusCode === 200)
-      const noWebGrant = await member.req('GET', `/api/sites/${wildId}/session`)
-      check('ungranted website session API → 403', noWebGrant.statusCode === 403, `got ${noWebGrant.statusCode}`)
-    } finally {
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    }
-  }
-
-  // =========================================================================
   section('10. Demo desktop launch & demo terminal session')
   // =========================================================================
   {
@@ -1192,8 +991,8 @@ try {
       return shellOut.includes('ops')
     }, 5000)
     check('demo shell echoes command output over WebSocket', shellOut.includes('ops') && shellOut.length > 20, JSON.stringify(shellOut.slice(-80)))
-    demoT.close()
-    await sleep(150)
+    const stop = await admin.req('POST', `/api/sessions/${ready.sessionId}/end`)
+    check('admin disconnects live terminal', stop.statusCode === 200 && await waitFor(() => !!demoT.closeCode, 3000))
 
     // admin holds every channel even on a desktop-only server, but the missing channel is reported
     const otherT = openWs('/ws/terminal/res_fin07', admin)
@@ -1426,26 +1225,26 @@ try {
       const base = `/api/files/${bridgeId}`
       const list = await member.req('GET', `${base}/list`)
       const l = parse(list)
-      check('RustDesk files list default root /data via bridge', list.statusCode === 200 && l.protocol === 'rustdesk' && l.demo === false && l.path === '/data', list.body.slice(0, 220))
+      check('RustDesk files list virtual root / via bridge', list.statusCode === 200 && l.protocol === 'rustdesk' && l.demo === false && l.path === '/', list.body.slice(0, 220))
       check('listing maps FileEntry types (dir/file + size)', l.entries?.some((e: any) => e.name === 'docs' && e.type === 'dir') && l.entries?.some((e: any) => e.name === 'hello.txt' && e.type === 'file' && e.size === 24), JSON.stringify(l.entries)?.slice(0, 220))
       check('file transfer login used RustDesk file_transfer channel (conn_type=1)', fake.events.punchRequests.some((p) => p.conn_type === 1) && fake.events.loginRequests.some((x) => !!x.file_transfer))
 
-      const docs = parse(await member.req('GET', `${base}/list?path=/data/docs`))
+      const docs = parse(await member.req('GET', `${base}/list?path=/docs`))
       check('nested directory listing works', docs.entries?.some((e: any) => e.name === 'readme.md' && e.size === 9), JSON.stringify(docs.entries))
 
-      const escape = await member.req('GET', `${base}/list?path=/etc`)
+      const escape = await member.req('GET', `${base}/list?path=/../etc`)
       check('RustDesk virtual path escaping root is rejected → 403', escape.statusCode === 403, `got ${escape.statusCode}`)
 
-      const dl = await member.req('GET', `${base}/download?path=/data/hello.txt`)
+      const dl = await member.req('GET', `${base}/download?path=/hello.txt`)
       check('download relays full file content', dl.statusCode === 200 && dl.body === 'hello from fake rustdesk', `status=${dl.statusCode} body=${dl.body.slice(0, 60)}`)
-      const dlInline = await member.req('GET', `${base}/download?path=/data/hello.txt&inline=1`)
+      const dlInline = await member.req('GET', `${base}/download?path=/hello.txt&inline=1`)
       check('inline download supported via bridge', dlInline.statusCode === 200 && String(dlInline.headers['content-disposition']).startsWith('inline;'))
 
-      const missing = await member.req('GET', `${base}/download?path=/data/nope.txt`)
+      const missing = await member.req('GET', `${base}/download?path=/nope.txt`)
       check('missing remote file maps to 404', missing.statusCode === 404 && parse(missing).code === 'files_not_found', missing.body.slice(0, 140))
 
-      const mkdir = await member.req('POST', `${base}/mkdir`, { payload: { path: '/data/qa-rd-dir' } })
-      check('mkdir over RustDesk FileAction.create', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir' && parse(mkdir).entry?.path === '/data/qa-rd-dir', mkdir.body.slice(0, 180))
+      const mkdir = await member.req('POST', `${base}/mkdir`, { payload: { path: '/qa-rd-dir' } })
+      check('mkdir over RustDesk FileAction.create', mkdir.statusCode === 200 && parse(mkdir).entry?.type === 'dir' && parse(mkdir).entry?.path === '/qa-rd-dir', mkdir.body.slice(0, 180))
       check('mkdir actually created a directory on the peer', fake.fs.get('/data/qa-rd-dir')?.type === 'dir')
 
       // upload (small file) — exercises receive + digest + block + done handshake
@@ -1456,17 +1255,17 @@ try {
         Buffer.from(content, 'utf8'),
         Buffer.from(`\r\n--${boundary}--\r\n`),
       ])
-      const up = await member.req('POST', `${base}/upload?path=/data/qa-rd-dir`, {
+      const up = await member.req('POST', `${base}/upload?path=/qa-rd-dir`, {
         payload: mp,
         headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
       })
-      check('upload to RustDesk peer → 200 entry', up.statusCode === 200 && parse(up).entry?.path === '/data/qa-rd-dir/note.txt' && parse(up).entry?.size === content.length, up.body.slice(0, 220))
+      check('upload to RustDesk peer → 200 entry', up.statusCode === 200 && parse(up).entry?.path === '/qa-rd-dir/note.txt' && parse(up).entry?.size === content.length, up.body.slice(0, 220))
       check('uploaded bytes stored on fake peer filesystem', fake.fs.get('/data/qa-rd-dir/note.txt')?.data?.toString('utf8') === content, JSON.stringify(fake.fs.get('/data/qa-rd-dir/note.txt')?.data?.toString('utf8')))
 
-      const afterUp = parse(await member.req('GET', `${base}/list?path=/data/qa-rd-dir`))
+      const afterUp = parse(await member.req('GET', `${base}/list?path=/qa-rd-dir`))
       check('uploaded file visible in remote listing', afterUp.entries?.some((e: any) => e.name === 'note.txt' && e.size === content.length))
 
-      const dlUp = await member.req('GET', `${base}/download?path=/data/qa-rd-dir/note.txt`)
+      const dlUp = await member.req('GET', `${base}/download?path=/qa-rd-dir/note.txt`)
       check('download round-trips uploaded content exactly', dlUp.statusCode === 200 && dlUp.body === content, dlUp.body.slice(0, 80))
 
       // multi-block upload (> 64KB) to exercise block chunking in both directions
@@ -1477,24 +1276,24 @@ try {
         Buffer.from(bigText, 'utf8'),
         Buffer.from(`\r\n--${bigBoundary}--\r\n`),
       ])
-      const bigUp = await member.req('POST', `${base}/upload?path=/data/qa-rd-dir`, {
+      const bigUp = await member.req('POST', `${base}/upload?path=/qa-rd-dir`, {
         payload: bigBody,
         headers: { 'content-type': `multipart/form-data; boundary=${bigBoundary}` },
       })
       check('multi-block upload (>64KB) succeeds', bigUp.statusCode === 200 && parse(bigUp).entry?.size === bigText.length, bigUp.body.slice(0, 200))
-      const bigDl = await member.req('GET', `${base}/download?path=/data/qa-rd-dir/big.bin`)
+      const bigDl = await member.req('GET', `${base}/download?path=/qa-rd-dir/big.bin`)
       check('multi-block download reconstructs file exactly', bigDl.statusCode === 200 && bigDl.body === bigText, `status=${bigDl.statusCode} len=${bigDl.body.length}`)
 
-      const rename = await member.req('POST', `${base}/rename`, { payload: { from: '/data/qa-rd-dir/note.txt', to: '/data/qa-rd-dir/renamed.txt' } })
+      const rename = await member.req('POST', `${base}/rename`, { payload: { from: '/qa-rd-dir/note.txt', to: '/qa-rd-dir/renamed.txt' } })
       check('same-directory rename over FileAction.rename', rename.statusCode === 200 && parse(rename).ok === true && fake.fs.has('/data/qa-rd-dir/renamed.txt') && !fake.fs.has('/data/qa-rd-dir/note.txt'), rename.body.slice(0, 160))
 
-      const move = await member.req('POST', `${base}/rename`, { payload: { from: '/data/qa-rd-dir/renamed.txt', to: '/data/moved.txt' } })
+      const move = await member.req('POST', `${base}/rename`, { payload: { from: '/qa-rd-dir/renamed.txt', to: '/moved.txt' } })
       check('cross-directory move rejected with files_move_unsupported', move.statusCode === 400 && parse(move).code === 'files_move_unsupported', move.body.slice(0, 160))
 
-      const delFile = await member.req('DELETE', `${base}?path=/data/qa-rd-dir/renamed.txt`)
+      const delFile = await member.req('DELETE', `${base}?path=/qa-rd-dir/renamed.txt`)
       check('delete remote file → 200', delFile.statusCode === 200 && parse(delFile).ok === true && !fake.fs.has('/data/qa-rd-dir/renamed.txt'), delFile.body.slice(0, 160))
-      const delBig = await member.req('DELETE', `${base}?path=/data/qa-rd-dir/big.bin`)
-      const delDir = await member.req('DELETE', `${base}?path=/data/qa-rd-dir`)
+      const delBig = await member.req('DELETE', `${base}?path=/qa-rd-dir/big.bin`)
+      const delDir = await member.req('DELETE', `${base}?path=/qa-rd-dir`)
       check('delete remote empty directory → 200', delBig.statusCode === 200 && delDir.statusCode === 200 && !fake.fs.has('/data/qa-rd-dir'), delDir.body.slice(0, 160))
 
       const fileText = JSON.stringify(fake.events.fileActions.filter((a) => ['read_dir', 'create', 'rename', 'remove_file', 'remove_dir', 'receive', 'send'].includes(a.action)).map((a) => a.action))
@@ -1503,6 +1302,16 @@ try {
       // audit records for files activity should not contain connection secrets
       const filesAudit = await admin.req('GET', '/api/audit?category=session&limit=80')
       check('file operations are audited', /files\.upload|files\.download|files\.mkdir/.test(filesAudit.body) && !filesAudit.body.includes(fake.publicKey) && !filesAudit.body.includes(RD_PASSWORD))
+    }
+
+    const live = openWs(`/ws/desktop/${bridgeId}`, member)
+    await live.opened
+    await live.json((m) => m.type === 'ready', 20000, 'desktop before revocation')
+    const revoked = await admin.req('DELETE', `/api/access/grants/${parse(grant).grant.id}`)
+    check('revocation disconnects a running desktop', revoked.statusCode === 200 && await waitFor(() => !!live.closeCode, 3000))
+    for (const url of ['/api/sessions', '/api/dashboard', '/api/resources']) {
+      const response = await member.req('GET', url)
+      check('revocation hides resource in ' + url, response.statusCode === 200 && !response.body.includes(bridgeId))
     }
 
     // ---------------- bridge session audit ----------------
@@ -1600,8 +1409,8 @@ try {
 
       const fl = await member.req('GET', `/api/files/${directId}/list`)
       const flb = parse(fl)
-      check('direct-mode file listing works', fl.statusCode === 200 && flb.protocol === 'rustdesk' && flb.path === '/data' && flb.entries?.some((e: any) => e.name === 'hello.txt'), fl.body.slice(0, 200))
-      const fdl = await member.req('GET', `/api/files/${directId}/download?path=/data/hello.txt`)
+      check('direct-mode file listing works', fl.statusCode === 200 && flb.protocol === 'rustdesk' && flb.path === '/' && flb.entries?.some((e: any) => e.name === 'hello.txt'), fl.body.slice(0, 200))
+      const fdl = await member.req('GET', `/api/files/${directId}/download?path=/hello.txt`)
       check('direct-mode file download works', fdl.statusCode === 200 && fdl.body === 'hello from fake rustdesk', fdl.body.slice(0, 60))
       check('direct file login used file_transfer union', fakeDirect.events.directLoginRequests.some((l) => !!l.file_transfer))
     } finally {

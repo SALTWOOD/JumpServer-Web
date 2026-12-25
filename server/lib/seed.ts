@@ -416,30 +416,6 @@ export function seedDemoWorkspace(): void {
     })
 
     seedResource({
-      id: 'res_wiki_site',
-      type: 'website',
-      name: 'Nebula 运维门户',
-      description: '内网 Runbook、发布窗口与值班信息（演示内网站点）',
-      tags: ['内网', '门户'],
-      status: 'online',
-      createdDaysAgo: 22,
-      config: { url: 'demo://ops-portal', demoSlug: 'ops-portal', allowedHosts: ['*.demo.local'] },
-      secrets: [],
-    })
-
-    seedResource({
-      id: 'res_ticket_site',
-      type: 'website',
-      name: 'Atlas 工单中心',
-      description: '内部 IT 与运维工单、变更审批（演示内网站点）',
-      tags: ['内网', '工单'],
-      status: 'online',
-      createdDaysAgo: 22,
-      config: { url: 'demo://atlas-tickets', demoSlug: 'atlas-tickets', allowedHosts: ['*.demo.local'] },
-      secrets: [],
-    })
-
-    seedResource({
       id: 'res_order_db',
       type: 'database',
       name: 'orders-mysql',
@@ -513,10 +489,6 @@ export function seedDemoWorkspace(): void {
     grant('res_assets_dav', 'group', 'grp_ext', ['files'])
     grant('res_order_db', 'group', 'grp_data', ['sql'])
     grant('res_analytics_db', 'group', 'grp_data', ['sql'])
-    grant('res_wiki_site', 'group', 'grp_ops', ['web'])
-    grant('res_ticket_site', 'group', 'grp_ops', ['web'])
-    grant('res_wiki_site', 'group', 'grp_data', ['web'])
-    grant('res_ticket_site', 'group', 'grp_ext', ['web'])
 
     seedDemoFs()
     seedDemoDatabases()

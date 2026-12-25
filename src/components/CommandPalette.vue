@@ -37,7 +37,7 @@ function close() {
 const pages = computed(() => {
   const list = [
     { title: '工作台', subtitle: '概览与最近活动', path: '/app', icon: LayoutDashboard, kw: 'dashboard home 首页 概览' },
-    { title: '资源', subtitle: '服务器、存储池、数据库与网站', path: '/app/resources', icon: Boxes, kw: 'resources 服务器 rustdesk ssh sftp 存储 数据库 网站' },
+    { title: '资源', subtitle: '服务器、存储池、数据库', path: '/app/resources', icon: Boxes, kw: 'resources 服务器 rustdesk ssh sftp 存储 数据库' },
     { title: '会话', subtitle: '活跃与会话历史', path: '/app/sessions', icon: Radio, kw: 'sessions 活跃 历史' },
   ]
   if (authState.user?.role === 'admin') {
@@ -113,6 +113,7 @@ const flat = computed<Item[]>(() => groups.value.flatMap((g) => g.items))
 watch(
   () => props.open,
   async (open) => {
+    resources.value = []
     if (!open) return
     query.value = ''
     activeIndex.value = 0
@@ -132,7 +133,7 @@ watch(query, () => {
 const api = {
   async getResources(): Promise<ResourceDTO[]> {
     const res = await fetch('/api/resources', { credentials: 'same-origin' })
-    if (!res.ok) return resources.value
+    if (!res.ok) return []
     const data = await res.json()
     return data.resources || []
   },

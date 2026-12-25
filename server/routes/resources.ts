@@ -2,11 +2,10 @@ import net from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { all, get, nowIso, run, tx } from '../lib/db.js'
 import { requireAdmin, requireUser } from '../lib/auth.js'
-import { ApiError, badRequest, forbidden, replyError } from '../lib/http.js'
+import { ApiError, badRequest, replyError } from '../lib/http.js'
 import { audit, safeError } from '../lib/audit.js'
 import { encryptSecret, randomId } from '../lib/crypto.js'
 import {
-  describeSessions,
   getEffectiveAccess,
   getResourceRow,
   parseResourceConfig,
@@ -28,11 +27,9 @@ import type {
   ServerConfig,
   ShellConfig,
   StorageConfig,
-  WebsiteConfig,
 } from '../../shared/types.js'
-import { matchHost, normalizeAllowedHosts } from '../services/site-whitelist.js'
 
-const TYPES: ResourceType[] = ['server', 'storage', 'database', 'website']
+const TYPES: ResourceType[] = ['server', 'storage', 'database']
 
 function str(v: unknown): string {
   return v === undefined || v === null ? '' : String(v).trim()
@@ -48,7 +45,6 @@ function allowedSlots(type: ResourceType): SecretSlot[] {
   if (type === 'server') return ['desktop', 'shell', 'files']
   if (type === 'storage') return ['storage']
   if (type === 'database') return ['database']
-  if (type === 'website') return ['website']
   return []
 }
 
@@ -285,37 +281,9 @@ function normalizeDatabase(input: any): DatabaseConfig {
   }
 }
 
-function normalizeWebsite(input: any): WebsiteConfig {
-  const raw = input || {}
-  const urlInput = str(raw.url)
-  if (!urlInput) throw badRequest('请填写网站入口地址')
-  if (urlInput.startsWith('demo://')) {
-    const slug = urlInput.slice('demo://'.length).replace(/^\/+|\/+$/g, '').toLowerCase()
-    if (!/^[a-z0-9-]{1,40}$/.test(slug)) throw badRequest('演示站点标识无效')
-    const { hosts, invalid } = normalizeAllowedHosts(raw.allowedHosts?.length ? raw.allowedHosts : [`${slug}.demo.local`])
-    if (invalid.length) throw badRequest(`可用域格式无效：${invalid.slice(0, 3).join('、')}`)
-    return { url: `demo://${slug}`, demoSlug: slug, allowedHosts: hosts }
-  }
-  let u: URL
-  try {
-    u = new URL(urlInput)
-  } catch {
-    throw badRequest('网站入口地址必须是合法的 URL')
-  }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw badRequest('网站入口地址仅支持 http:// 或 https://')
-  if (u.username || u.password) throw badRequest('网站地址不要包含账号密码，请单独填写访问凭据')
-  const { hosts, invalid } = normalizeAllowedHosts(raw.allowedHosts)
-  if (invalid.length) throw badRequest(`可用域格式无效：${invalid.slice(0, 3).join('、')}`)
-  if (!hosts.length) throw badRequest('请至少填写一个可用域（默认白名单，未列出的域名一律拒绝）', 'allowed_hosts_required')
-  const host = u.hostname.toLowerCase()
-  if (!matchHost(host, hosts)) throw badRequest(`入口域名 ${host} 必须在可用域白名单内（默认白名单）`, 'entry_host_not_allowed')
-  return { url: urlInput.replace(/\/+$/, ''), allowedHosts: hosts }
-}
-
 function normalizeConfig(type: ResourceType, input: unknown): ResourceConfig {
   if (type === 'storage') return normalizeStorage(input)
   if (type === 'database') return normalizeDatabase(input)
-  if (type === 'website') return normalizeWebsite(input)
   return normalizeServer(input)
 }
 
@@ -340,13 +308,6 @@ export function extractSecrets(type: ResourceType, input: any): { slot: SecretSl
       } else if (username || password) {
         throw badRequest('WebDAV Basic 认证需要同时填写用户名与密码')
       }
-      continue
-    }
-    if (slot === 'website') {
-      const username = str(s.username)
-      const password = str(s.password ?? s.value)
-      if (username && password) out.push({ slot, kind: 'basic', payload: { username, password } })
-      else if (username || password) throw badRequest('网站 Basic 认证需要同时填写用户名与密码')
       continue
     }
     const value = str(s.value ?? s.password ?? s.privateKey)
@@ -452,12 +413,6 @@ async function probeResource(type: ResourceType, config: ResourceConfig): Promis
       const latency = await tcpProbe(d.host, d.port || 3306)
       return { ok: true, latencyMs: latency, message: `已连通 MySQL 端点 ${d.host}:${d.port || 3306}` }
     }
-    if (type === 'website') {
-      const w = config as WebsiteConfig
-      if (w.url.startsWith('demo://')) return { ok: true, latencyMs: Math.max(1, Date.now() - start), message: '演示内网站点可用' }
-      const res = await fetch(w.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'Jump-Healthcheck/1.0' } })
-      return { ok: res.status < 500, latencyMs: Date.now() - start, message: res.status < 500 ? `站点可达（HTTP ${res.status}）` : `站点返回 HTTP ${res.status}` }
-    }
     const c = normalizeServerConfig(config)
     const rdChannels: ('desktop' | 'shell' | 'files')[] = []
     if (c.desktop) rdChannels.push('desktop')
@@ -498,7 +453,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const rows = all<any>('SELECT * FROM resources ORDER BY created_at DESC')
-      return reply.send({ resources: rows.map((r) => toResourceDTO(r, user)) })
+      return reply.send({ resources: rows.filter((row) => getEffectiveAccess(user, row).channels.length).map((r) => toResourceDTO(r, user)) })
     } catch (err) {
       return replyError(reply, err)
     }
@@ -508,13 +463,13 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       const dto = toResourceDTO(row, user)
       let activity: AuditDTO[] = []
       if (user.role === 'admin') {
         activity = all<any>("SELECT * FROM audit_logs WHERE target_id = ? OR (category = 'session' AND detail LIKE ?) ORDER BY created_at DESC LIMIT 10", id, `%${row.name}%`).map(auditDTO)
       } else {
-        activity = all<any>('SELECT * FROM audit_logs WHERE actor_id = ? AND target_id = ? ORDER BY created_at DESC LIMIT 8', user.id, id).map(auditDTO)
+        activity = all<any>('SELECT * FROM audit_logs WHERE actor_id = ? AND target_id = ? ORDER BY created_at DESC LIMIT 8', user.id, id).map((entry) => ({ ...auditDTO(entry), detail: '' }))
       }
       return reply.send({ resource: dto, activity })
     } catch (err) {
@@ -562,9 +517,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
           ? `新增存储池（${(config as StorageConfig).protocol === 's3' ? 'S3' : 'WebDAV'}）`
           : type === 'database'
             ? '新增数据库（MySQL）'
-            : type === 'website'
-              ? `新增网站资源（${(config as WebsiteConfig).url.startsWith('demo://') ? '演示站点' : (config as WebsiteConfig).allowedHosts.length + ' 个可用域'}）`
-              : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
+            : `新增服务器资源（${[(config as ServerConfig).desktop ? '图形' : '', (config as ServerConfig).shell ? '命令行' : '', (config as ServerConfig).files ? '文件' : ''].filter(Boolean).join(' / ')}）`
       audit(req, { action: 'resource.created', category: 'resource', targetType: 'resource', targetId: id, targetName: name, detail: createdDetail })
       if (secrets.length) audit(req, { action: 'vault.secret.created', category: 'vault', targetType: 'resource', targetId: id, targetName: name, detail: `已加密托管 ${secrets.map((s) => s.slot).join(', ')} 凭据` })
       return reply.send({ resource: toResourceDTO(row, admin) })
@@ -627,8 +580,6 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
       tx(() => {
         run("UPDATE active_sessions SET status = 'ended', ended_at = ? WHERE resource_id = ? AND status = 'active'", now, id)
         run('DELETE FROM demo_fs WHERE resource_id = ?', id)
-        run('DELETE FROM site_cookies WHERE resource_id = ?', id)
-        run('DELETE FROM site_storage WHERE resource_id = ?', id)
         run('DELETE FROM resources WHERE id = ?', id)
       })
       audit(req, { action: 'resource.deleted', category: 'resource', targetType: 'resource', targetId: id, targetName: row.name, detail: '删除资源，同时清除托管凭据、访问授权与会话记录' })
@@ -664,8 +615,7 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
-      const row = getResourceRow(id)
-      if (getEffectiveAccess(user, row).channels.length === 0) throw forbidden('没有访问该资源的权限', 'channel_forbidden')
+      const row = getResourceRow(id, user)
       const cfg = parseResourceConfig(row) as ServerConfig
       if (row.type !== 'server' || !cfg.mac) throw badRequest('该资源尚未配置 MAC 地址', 'mac_missing')
       try {
@@ -695,10 +645,8 @@ export async function resourcesRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
-      const row = getResourceRow(id)
-      const access = getEffectiveAccess(user, row)
-      if (access.channels.length === 0) throw forbidden()
-      return reply.send({ sessions: describeSessions(row, user.role !== 'admin'), access, config: user.role === 'admin' ? parseResourceConfig(row) : null })
+      const dto = toResourceDTO(getResourceRow(id, user), user)
+      return reply.send({ sessions: dto.sessions, access: dto.access, config: dto.config })
     } catch (err) {
       return replyError(reply, err)
     }

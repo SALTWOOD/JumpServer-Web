@@ -76,7 +76,7 @@ function mapPeerFileError(err: any): ApiError {
   else if (/directory not empty|os error 39/.test(low)) message = '目录不为空，无法删除'
   else if (/not a directory|os error 20/.test(low)) message = '目标不是目录'
   else if (/is a directory|os error 21/.test(low)) message = '目标是一个目录，不能按文件处理'
-  else message = raw.replace(/\s+/g, ' ').slice(0, 160) || '未知错误'
+  else message = '远程文件操作失败'
   if (message === '文件或目录不存在') return new ApiError(404, message, 'files_not_found')
   if (message.includes('权限')) return new ApiError(403, message, 'files_forbidden')
   if (message.includes('已存在') || message.includes('不为空') || message.includes('不是目录') || message.includes('是一个目录')) {
@@ -115,7 +115,7 @@ class RdFileClient {
     if (!this.closedReason) this.closedReason = reason || 'RustDesk 连接已断开'
     for (const w of this.waiters.splice(0)) {
       clearTimeout(w.timer)
-      w.reject(new ApiError(502, `RustDesk 文件传输连接已中断：${this.closedReason}`, 'files_bridge_closed'))
+      w.reject(new ApiError(502, `RustDesk 文件传输连接已中断`, 'files_bridge_closed'))
     }
   }
 
@@ -138,7 +138,7 @@ class RdFileClient {
   next(timeoutMs: number, label: string): Promise<RdMessage> {
     const queued = this.queue.shift()
     if (queued) return Promise.resolve(queued)
-    if (this.closedReason) return Promise.reject(new ApiError(502, `RustDesk 文件传输连接已中断：${this.closedReason}`, 'files_bridge_closed'))
+    if (this.closedReason) return Promise.reject(new ApiError(502, `RustDesk 文件传输连接已中断`, 'files_bridge_closed'))
     return new Promise<RdMessage>((resolve, reject) => {
       const w = {
         resolve,
@@ -205,7 +205,7 @@ async function withRdFiles<T>(
   } catch (err: any) {
     log(`[files] 连接失败：${err?.message || err}${err?.stack ? `\n${err.stack}` : ''}`)
     const code = err?.code || 'bridge_error'
-    const message = err?.message || 'RustDesk 文件传输连接失败'
+    const message = 'RustDesk 文件传输连接失败'
     throw new ApiError(502, message, code)
   }
   const client = new RdFileClient(session)

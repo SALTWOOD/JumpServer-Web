@@ -51,7 +51,7 @@ function friendlySftpError(err: unknown): string {
   if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return '无法解析目标主机'
   if (code === 2 || /No such file/i.test(msg)) return '文件或目录不存在'
   if (code === 4 || /Permission denied/i.test(msg)) return '远程服务器拒绝了该文件操作（权限不足）'
-  return msg.replace(/\s+/g, ' ').slice(0, 160) || '未知 SFTP 错误'
+  return '远程文件操作失败'
 }
 
 function wrapSftpError(err: unknown): ApiError {
@@ -174,7 +174,7 @@ function sftpReadFile(sftp: any, path: string): Promise<Buffer> {
 export function fileRootPath(row: ResourceRow): string {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   if (cfg.files?.protocol === 'rustdesk') return rdVirtualRoot(cfg)
-  return resolveSftpPath(cfg.files?.rootPath || '/', '/')
+  return resolveSftpPath(cfg.files?.rootPath || '/')
 }
 
 export async function listFiles(row: ResourceRow, rawPath?: string): Promise<FileListing> {

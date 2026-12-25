@@ -10,7 +10,7 @@ const channels = [
   { icon: Monitor, label: '图形会话' },
   { icon: Terminal, label: '终端' },
   { icon: FolderOpen, label: '文件传输' },
-  { icon: Database, label: '数据库与网站代理' },
+  { icon: Database, label: '数据库' },
   { icon: Fingerprint, label: 'Passkey 登录' },
 ]
 </script>
@@ -63,7 +63,7 @@ const channels = [
         </div>
 
         <div class="mx-auto mt-10 flex w-full max-w-[420px] flex-wrap items-center justify-between gap-2 text-[11px] text-3">
-          <span>{{ metaState.data?.workspaceName || 'Jump' }} · v{{ metaState.data?.version || '1.0.0' }}</span>
+          <span>{{ metaState.data?.workspaceName || 'Jump' }}</span>
           <span class="mono">RP ID · {{ rpDisplay }}</span>
         </div>
       </main>

@@ -81,7 +81,7 @@ const GRANT_SELECT = `
          CASE WHEN g.subject_type = 'group' THEN COALESCE(gr.description, '') ELSE COALESCE(u.email, '') END AS subject_meta,
          COALESCE(c.name, '系统') AS created_by_name
   FROM grants g
-  JOIN resources r ON r.id = g.resource_id
+  JOIN resources r ON r.id = g.resource_id AND r.type IN ('server', 'storage', 'database')
   LEFT JOIN groups gr ON g.subject_type = 'group' AND gr.id = g.subject_id
   LEFT JOIN users u ON g.subject_type = 'user' AND u.id = g.subject_id
   LEFT JOIN users c ON c.id = g.created_by

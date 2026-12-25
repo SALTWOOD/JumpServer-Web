@@ -85,7 +85,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS resources (
     id TEXT PRIMARY KEY,
-    type TEXT NOT NULL CHECK (type IN ('server', 'storage', 'database', 'website')),
+    type TEXT NOT NULL CHECK (type IN ('server', 'storage', 'database')),
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '[]',
@@ -153,29 +153,6 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_sessions_started ON active_sessions(started_at);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON active_sessions(user_id);
-
-  CREATE TABLE IF NOT EXISTS site_cookies (
-    resource_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    domain TEXT NOT NULL DEFAULT '',
-    path TEXT NOT NULL DEFAULT '/',
-    value_cipher TEXT NOT NULL,
-    expires_at TEXT,
-    http_only INTEGER NOT NULL DEFAULT 0,
-    secure INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (resource_id, user_id, name, domain, path)
-  );
-
-  CREATE TABLE IF NOT EXISTS site_storage (
-    resource_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (resource_id, user_id, key)
-  );
 
   CREATE TABLE IF NOT EXISTS demo_fs (
     resource_id TEXT NOT NULL,

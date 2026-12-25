@@ -35,7 +35,7 @@ const base = computed(() =>
 )
 const currentPath = computed(() => listing.value?.path || '/')
 const protocol = computed(() => listing.value?.protocol || (props.kind === 'storage' ? 's3' : 'sftp'))
-const isS3Root = computed(() => props.kind === 'storage' && protocol.value === 's3' && currentPath.value === '/')
+const isS3Root = computed(() => props.kind === 'storage' && protocol.value === 's3' && currentPath.value === '/' && !!listing.value?.buckets)
 const canWrite = computed(() => !isS3Root.value)
 const isDemo = computed(() => !!listing.value?.demo)
 const buckets = computed(() => listing.value?.buckets || [])

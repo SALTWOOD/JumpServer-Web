@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Search, Plus, Pencil, Trash2, Activity, ArrowRight, MoreHorizontal, RefreshCw, Boxes,
-  ShieldCheck, Loader2, AlertTriangle, Lock, X, Server, HardDrive, Database, Globe2,
+  ShieldCheck, Loader2, AlertTriangle, Lock, X, Server, HardDrive, Database,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { authState } from '@/lib/auth'
@@ -42,13 +42,12 @@ const typeTabs: { value: 'all' | ResourceType; label: string; icon: any }[] = [
   { value: 'server', label: '服务器', icon: Server },
   { value: 'storage', label: '存储池', icon: HardDrive },
   { value: 'database', label: '数据库', icon: Database },
-  { value: 'website', label: '网站', icon: Globe2 },
 ]
 
 const visible = computed(() => (isAdmin.value ? all.value : all.value.filter((r) => r.access.channels.length > 0)))
 
 const counts = computed(() => {
-  const base: Record<string, number> = { all: visible.value.length, server: 0, storage: 0, database: 0, website: 0 }
+  const base: Record<string, number> = { all: visible.value.length, server: 0, storage: 0, database: 0 }
   for (const r of visible.value) base[r.type] = (base[r.type] || 0) + 1
   return base
 })
@@ -154,7 +153,7 @@ function open(r: ResourceDTO) {
 function channelSummary(r: ResourceDTO): Channel[] {
   return r.access.channels
 }
-const channelsOfType: Record<ResourceType, Channel[]> = { server: ['desktop', 'shell', 'files'], storage: ['files'], database: ['sql'], website: ['web'] }
+const channelsOfType: Record<ResourceType, Channel[]> = { server: ['desktop', 'shell', 'files'], storage: ['files'], database: ['sql'] }
 
 function clearFilters() {
   search.value = ''
@@ -170,7 +169,7 @@ function clearFilters() {
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Resource Catalog</div>
         <h1 class="page-title">资源</h1>
         <p class="page-sub">
-          {{ isAdmin ? '服务器、存储池、数据库与网站' : '已授权资源' }}
+          {{ isAdmin ? '服务器、存储池、数据库' : '已授权资源' }}
         </p>
       </div>
       <div class="flex items-center gap-2">

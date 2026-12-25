@@ -4,7 +4,7 @@ import { resolveSession } from '../../lib/auth.js'
 import { DEMO_MODE } from '../../config.js'
 import { audit, safeError } from '../../lib/audit.js'
 import { getEffectiveAccess, getResourceRow, parseResourceConfig } from '../../lib/resources.js'
-import { endSession, startSession } from '../sessions.js'
+import { bindConnection, endSession, startSession } from '../sessions.js'
 import { ApiError } from '../../lib/http.js'
 import { RustDeskBridgeError, normalizeServerConfig, resolveRustDeskEndpoint, resolveRustDeskPassword, rustDeskDebugLogger } from './config.js'
 import { connectRustDesk, type RdMessage, type RustDeskSession } from './session.js'
@@ -33,8 +33,12 @@ function sanitizePeer(peer: RustDeskPeerInfo): Record<string, unknown> {
 }
 
 function bridgeErrorMessage(err: unknown): { code: string; message: string } {
-  if (err instanceof RustDeskBridgeError) return { code: err.code, message: err.message }
-  if (err instanceof ApiError) return { code: err.code || 'error', message: err.message }
+  if (err instanceof RustDeskBridgeError || err instanceof ApiError) {
+    const message = err.code === 'auth' ? '认证失败，请管理员检查密码'
+      : err.code === 'handshake_failed' ? '握手失败，请管理员检查公钥'
+      : '图形会话连接失败，请联系管理员'
+    return { code: err.code || 'bridge_error', message }
+  }
   return { code: 'bridge_error', message: 'RustDesk 会话桥接失败，请稍后重试或联系管理员' }
 }
 
@@ -55,7 +59,7 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   }
   let row: ReturnType<typeof getResourceRow>
   try {
-    row = getResourceRow(resourceId)
+    row = getResourceRow(resourceId, user)
   } catch {
     sendJson(socket, { type: 'error', code: 'not_found', message: '资源不存在' })
     socket.close(4404, 'not_found')
@@ -111,10 +115,18 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   let finished = false
   let session: RustDeskSession | null = null
   const abort = new AbortController()
+  const unbind = bindConnection(sessionId, req, resourceId, 'desktop', () => {
+    finished = true
+    clearInterval(pingTimer)
+    abort.abort()
+    socket.terminate()
+    session?.close('会话已结束')
+  })
   const finish = (note: string) => {
     if (finished) return
     finished = true
     clearInterval(pingTimer)
+    unbind()
     try {
       session?.close(note)
     } catch {
@@ -157,7 +169,7 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
     if (!abort.signal.aborted && socket.readyState === 1) {
       const info = bridgeErrorMessage(err)
       sendJson(socket, { type: 'error', ...info })
-      finish(`RustDesk 连接失败：${safeError(err)}`)
+      finish('RustDesk 连接失败')
       socket.close(1011, info.code)
     } else {
       finish('图形会话已取消')
@@ -173,9 +185,10 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   let sentReady = false
   let warnedRawFrame = false
   sendJson(socket, { type: 'ready', sessionId, protocol: 'rustdesk', demo: false })
-  active.onClose((reason) => {
+  active.onClose(() => {
+    if (finished) return
     if (socket.readyState === 1) sendJson(socket, { type: 'closed', message: 'RustDesk 会话已断开' })
-    finish(`RustDesk 会话结束：${reason}`)
+    finish('RustDesk 会话结束')
     try {
       socket.close(1000, 'closed')
     } catch {
@@ -238,6 +251,7 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   })
 
   socket.on('message', (raw: Buffer) => {
+    if (finished) return
     let msg: any
     try {
       msg = JSON.parse(raw.toString())

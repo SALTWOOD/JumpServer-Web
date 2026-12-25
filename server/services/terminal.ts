@@ -7,7 +7,7 @@ import { DEMO_MODE } from '../config.js'
 import { audit, safeError } from '../lib/audit.js'
 import { getEffectiveAccess, getResourceRow, parseResourceConfig } from '../lib/resources.js'
 import { requireVaultSecret } from './vault.js'
-import { endSession, startSession } from './sessions.js'
+import { bindConnection, endSession, startSession } from './sessions.js'
 import { DemoShell } from './demo-shell.js'
 import { RustDeskBridgeError, normalizeServerConfig, resolveRustDeskEndpoint, resolveRustDeskPassword, rustDeskDebugLogger } from './rustdesk/config.js'
 import { connectRustDesk, type RustDeskSession } from './rustdesk/session.js'
@@ -40,7 +40,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
   }
   let row: ReturnType<typeof getResourceRow>
   try {
-    row = getResourceRow(resourceId)
+    row = getResourceRow(resourceId, user)
   } catch {
     send(socket, { type: 'error', code: 'not_found', message: '资源不存在' })
     socket.close(4404, 'not_found')
@@ -89,10 +89,19 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
   })
 
   let finished = false
+  const abort = new AbortController()
+  const unbind = bindConnection(sessionId, req, resourceId, 'shell', () => {
+    finished = true
+    clearInterval(pingTimer)
+    abort.abort()
+    socket.terminate()
+  })
   const finish = (note?: string) => {
     if (finished) return
     finished = true
     clearInterval(pingTimer)
+    unbind()
+    abort.abort()
     endSession(sessionId, null, note)
   }
   const pingTimer = setInterval(() => {
@@ -137,6 +146,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     })
     shellProc.start()
     socket.on('message', (raw) => {
+      if (finished) return
       try {
         const msg = JSON.parse(raw.toString())
         if (msg.type === 'input' && typeof msg.data === 'string') {
@@ -164,6 +174,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
         password,
         channel: 'shell',
         log,
+        signal: abort.signal,
       })
     } catch (err) {
       log(`[/ws/terminal] 连接失败：${safeError(err)}${err instanceof Error && err.stack ? `\n${err.stack}` : ''}`)
@@ -172,6 +183,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
       fail(info.message, info.code)
       return
     }
+    abort.signal.addEventListener('abort', () => rd.close('会话已结束'), { once: true })
     if (finished || socket.readyState !== 1) {
       rd.close('浏览器已断开')
       return
@@ -249,6 +261,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     }, 2500)
 
     socket.on('message', (raw) => {
+      if (finished) return
       try {
         const msg = JSON.parse(raw.toString())
         if (msg.type === 'input' && typeof msg.data === 'string') {
@@ -301,6 +314,10 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
         fail('连接超时（15 秒）：目标主机不可达', 'timeout')
       }
     }, 16000)
+    abort.signal.addEventListener('abort', () => {
+      clearTimeout(connectTimer)
+      conn.destroy()
+    }, { once: true })
 
     conn.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finishKb) => {
       finishKb(prompts.map(() => secret.payload.password || ''))
@@ -369,6 +386,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
     }
 
     socket.on('message', (raw) => {
+      if (finished) return
       try {
         const msg = JSON.parse(raw.toString())
         if (msg.type === 'input' && typeof msg.data === 'string' && stream) {

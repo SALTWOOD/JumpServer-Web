@@ -1,6 +1,6 @@
 # Jump · Passkey 优先的 Web 跳板控制台
 
-Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（WebAuthn）** 登录，通过浏览器使用服务器的 **RustDesk 图形桌面、SSH / RustDesk 终端、SFTP / RustDesk 文件传输**，以及 **存储池（S3 / WebDAV）**、数据库与内网站点。所有主机地址、RustDesk ID、中继服务器、Public Key、访问密码与 SSH 私钥全部托管在跳板服务器上，浏览器只与 Jump 通信，**从不接触这些连接信息**。
+Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（WebAuthn）** 登录，通过浏览器使用服务器的 **RustDesk 图形桌面、SSH / RustDesk 终端、SFTP / RustDesk 文件传输**，以及 **存储池（S3 / WebDAV）**、数据库。所有主机地址、RustDesk ID、中继服务器、Public Key、访问密码与 SSH 私钥全部托管在跳板服务器上，浏览器只与 Jump 通信，成员接口不下发连接配置。远端命令输出、桌面、文件和 SQL 结果仍可能显示环境信息。请为目标账号分配最小权限，避免把连接信息写进资源名称、描述和标签。
 
 - 前端：Vue 3 + TypeScript + Vite + Tailwind CSS v4（shadcn 风格自建设计系统，明/暗主题），图形会话使用 **WebCodecs + Canvas** 解码
 - 后端：Fastify 5 + SQLite（Node 内置 `node:sqlite`）+ WebSocket + 原生连接器（`ssh2` 中继、内置 RustDesk 协议桥接）
@@ -16,8 +16,8 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 | --- | --- |
 | 登录 / 初始化 / 邀请 | `/setup` 首次初始化管理员 → `/login` 可发现凭据 Passkey 登录 → 管理员创建邀请链接 `/invite/:token`，受邀人设置姓名并绑定 Passkey |
 | 工作台 | 资源在线状态、7 天会话趋势（图形 / 终端 / 文件）、活跃会话（可结束）、类型分布、最近审计 |
-| 资源 | 服务器、存储池（S3 / WebDAV）、数据库（MySQL）与网站四种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；存储池二选一；数据库同时支持可视化编辑数据表与 SQL 命令行；网站经后端代理并按可用域白名单访问；管理员可新建、编辑、健康检查、删除；配置 MAC 地址后支持 **WOL 远程唤醒**；成员只看到已授权通道 |
-| 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器 / 存储池）、`/workspace/:id/sql`（可视化数据表编辑 + SQL 命令行）、`/workspace/:id/web`（内网站点会话 + Cookie/Storage 检查器）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
+| 资源 | 服务器、存储池（S3 / WebDAV）、数据库（MySQL）三种类型；每台服务器可**任意组合**图形会话（RustDesk）、命令行（SSH / RustDesk 终端）、文件管理（SFTP / RustDesk 文件传输），至少启用一种；存储池二选一；数据库同时支持可视化编辑数据表与 SQL 命令行；管理员可新建、编辑、健康检查、删除；配置 MAC 地址后支持 **WOL 远程唤醒**；成员只看到已授权通道 |
+| 会话工作区 | `/workspace/:id/terminal`（xterm.js 终端）、`/workspace/:id/files`（文件管理器 / 存储池）、`/workspace/:id/sql`（可视化数据表编辑 + SQL 命令行）；图形会话在工作台或资源详情页通过弹层查看器打开，走 `/ws/desktop/:id` |
 | 会话记录 | 全部活跃/历史会话、时长、通道、协议、客户端 IP；管理员可强制结束任意会话 |
 | 访问控制 | 资源 ×（成员 / 分组）× 通道的授权矩阵，直接授权 ∪ 分组授权，支持逐通道细化 |
 | 成员与分组 | 成员角色/状态/分组管理、强制下线、Passkey 数量；邀请链接创建/复制/撤销；分组颜色、成员管理 |
@@ -43,20 +43,11 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 
 ### 数据库资源（MySQL）
 
-- 数据库使用唯一的 `sql` 通道，密码托管在 `database` 槽位；连接（`host` / `port` / `username` / `database` / `ssl`）仅在服务端使用。
+- 数据库使用 `sql` 通道，密码托管在 `database` 槽位。成员能浏览获准访问的库表。MySQL 启用 TLS 时会验证证书链和主机名。使用私有 CA 时，请在服务启动前将 `NODE_EXTRA_CA_CERTS` 指向受信任的 PEM 文件。
 - **SQL 命令行**：`POST /api/db/:id/query` 在服务端执行，支持多语句结果集、影响行数、插入 ID 与耗时统计；CodeMirror 6 编辑器提供表名/字段自动补全与执行历史。
 - **可视化编辑**：`GET /api/db/:id/rows` 分页读取数据表（含列类型、可空、主键元数据），`POST/PATCH /api/db/:id/rows`、`POST /api/db/:id/rows/delete` 按主键新增 / 更新 / 删除数据行；无主键的数据表在可视化界面中只读（返回 `no_primary_key`），可通过 SQL 命令行修改。
 - 所有标识符均按 `` `name` `` 转义并使用参数占位符，数据库名 / 表名 / 字段名先经结构校验；审计记录 `db.query` / `db.row.insert` / `db.row.update` / `db.row.delete`（不记录密码与字段值）。
 - 演示模式内置 `res_order_db`（shop）与 `res_analytics_db`（analytics）两个本地 SQLite 沙箱数据库（`data/demo-db-*.sqlite`），完整模拟 MySQL 表结构与数据。
-
-### 网站资源（默认白名单代理）
-
-- 网站资源使用唯一的 `web` 通道：入口 `url`（http/https）与 `allowedHosts`（**可用域白名单**，必填）。可用域每行一个主机名，支持精确匹配与 `*.suffix` 通配；**默认拒绝**：入口域名必须在白名单内，未列出的域名不会发起任何上游请求，可用于限制内网站点可触达的域名范围（SSRF 防护）。
-- 浏览器只访问 `/gateway/site/:id/...`：Jump 后端按白名单抓取上游页面与静态资源，并重写 HTML / CSS 中的链接、表单、`srcset` 与绝对地址；其他白名单内主机通过 `/gateway/site/:id/__xh/<base64url(origin)>/...` 代理，白名单外的主机保持原样但不会被 Jump 请求。
-- **重定向默认受控**：上游 `3xx Location` 解析后必须仍在白名单内，映射回网关路径；指向白名单外域名的重定向返回 `403 host_not_allowed` 并写入审计（`access.denied`）。
-- **Cookie 与 LocalStorage 留在服务端**：注入的运行时代理 `localStorage` / `sessionStorage` / `document.cookie` / `fetch` / `XMLHttpRequest` / `history` / 链接点击；上游 `Set-Cookie` 与页面写入的 Cookie 以 AES-256-GCM 加密存入 `site_cookies`（`/__jump/cookie`），Storage 存入 `site_storage`（`/__jump/storage`），后续请求由后端按域名 / 路径注入。可选的 Basic 认证凭据托管在 `website` 槽位，仅在请求主域名时由后端注入 `Authorization`。
-- 工作区内置「站点会话」页面（iframe 渲染 + Cookie / LocalStorage 检查器，值脱敏展示），支持一键清空服务端会话数据（`/api/sites/:id/reset`）。
-- 演示模式内置 `demo://ops-portal` 与 `demo://atlas-tickets` 两个内网站点（服务端直接渲染，不经过真实网络）；管理员新建真实网站时填写 http/https URL 与可用域白名单即可。
 
 ### RustDesk 连接模式
 
@@ -234,11 +225,12 @@ docker compose ps
 - **会话 Cookie**：`HttpOnly` + `SameSite=Lax`（HTTPS 下 `Secure`），数据库仅保存会话哈希；退出或撤销后立即失效。
 - **CSRF / 跨站**：所有 `POST/PUT/PATCH/DELETE /api/*` 与 WebSocket 升级校验 `Origin` 与请求 Host / `JUMP_PUBLIC_ORIGIN` 一致，跨站请求被拒绝（`403 csrf_origin_mismatch` / WS 4403）。
 - **响应头与错误**：统一发送 CSP、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`；`index.html` 不缓存、带哈希静态资源长期缓存；未预期异常只返回通用 500，不泄露堆栈或内部错误信息，详细错误仅写服务端日志。
-- **凭据保险库**：访问密码、SSH 私钥、S3 密钥对 / WebDAV Basic 凭据、数据库密码、网站 Basic 凭据按资源 × 槽位（`desktop` / `shell` / `files` / `storage` / `database` / `website`）以 AES-256-GCM 加密存储；DTO 只返回 `secretSlots.configured` 与更新时间，任何接口都不回传明文。RustDesk 终端/文件传输未单独托管密码时回退使用 `desktop` 槽位。
-- **最小权限**：成员看到的资源通道 = 直接授权 ∪ 所属分组授权；成员 DTO 中 `config` 为 `null`，会话描述已脱敏（不含 RustDesk ID、中继地址、Public Key、主机用户名等），`GET /api/resources/:id/sessions` 对成员同样隐藏配置；每个连接入口（REST / WebSocket）在建立任何上游连接前执行通道级校验（`channel_forbidden` / WebSocket 关闭码 4403）。
+- **凭据保险库**：访问密码、SSH 私钥、S3 密钥对 / WebDAV Basic 凭据、数据库密码按资源 × 槽位（`desktop` / `shell` / `files` / `storage` / `database`）以 AES-256-GCM 加密存储；DTO 只返回 `secretSlots.configured` 与更新时间，任何接口都不回传明文。RustDesk 终端/文件传输未单独托管密码时回退使用 `desktop` 槽位。
+- **最小权限**：成员看到的资源通道 = 直接授权 ∪ 所属分组授权；成员 DTO 中 `config` 为 `null`，会话描述已脱敏（不含 RustDesk ID、中继地址、Public Key、主机用户名等），`GET /api/resources/:id/sessions` 对成员同样隐藏配置；每个连接入口（REST / WebSocket）在建立任何上游连接前执行通道级校验。无资源权限时返回 404 或 WebSocket 4404，有资源权限但没有指定通道时返回 403 或 4403。
+- **会话终止**：当前进程直接关闭被终止的连接。授权变更后重新校验活动连接，每 5 秒复查登录和授权状态。
 - **桥接隔离**：RustDesk 桥接在 Jump 进程内完成，浏览器只接收编码视频帧与脱敏状态消息；输入事件严格校验字段与范围后才转发；上游错误不会原样回显。
 - **审计**：登录、资源变更、授权、会话发起/结束、文件操作、设置修改均写入只追加的 `audit_logs`；审计详情不包含任何连接密钥。
-- **路径安全**：SFTP 限制在资源的 `rootPath` 内；RustDesk 文件传输使用虚拟根路径并拒绝 `..` 逃逸（`403`），跨目录移动返回 `files_move_unsupported`。
+- **路径安全**：成员通过 `/` 访问映射后的 SFTP 或 RustDesk 根目录，SFTP 服务端还应配置目录隔离；RustDesk 文件传输使用虚拟根路径并拒绝 `..` 逃逸（`403`），跨目录移动返回 `files_move_unsupported`。
 
 ---
 
@@ -286,11 +278,10 @@ tests/
 `tests/api.test.ts` 使用 Fastify `inject()` 处理 REST 请求，并在 `127.0.0.1` 临时端口上通过 `ws` 客户端测试真实的 WebSocket 桥接；`tests/fake-rustdesk.ts` 在进程内启动伪 hbbs / hbbr 与受控 RustDesk 对端（实现真实的分帧、加密、握手、终端与文件传输状态机）。覆盖：
 
 - 健康检查与元信息、Passkey-only 登录面、CSRF、演示登录、登出与会话失效；
-- 资源 CRUD 与校验（仅服务器类型；仅允许 RustDesk / SSH / SFTP；通道可任意组合；`self` 必须有 hbbs；Public Key 必须为 32 字节；旧协议 RDP/Telnet/WebDAV/website 被拒绝）、凭据轮换与零明文泄漏；
+- 资源 CRUD 与校验（服务器通道支持 RustDesk / SSH / SFTP；通道可任意组合；`self` 必须有 hbbs；Public Key 必须为 32 字节；旧协议 RDP/Telnet/WebDAV 被拒绝）、凭据轮换与零明文泄漏；
 - **WOL 远程唤醒**：MAC 校验与规范化、组播/全零拒绝、无 MAC 与无权限拦截、成员视图隐藏 MAC、真实 UDP 魔术包内容校验、审计记录不含 MAC；
 - **存储池（S3 / WebDAV）**：演示沙箱下的桶列表、前缀列目录、越界拦截、mkdir / 上传 / 下载 / 重命名 / 删除、成员未授权拦截、端点与协议校验、S3 密钥必填与零明文泄漏、存储池 PATCH 切换协议；
 - **数据库（MySQL）**：未授权拦截、结构读取（表 / 列 / 主键）、SQL 命令行（聚合 / GROUP BY / 多语句 / INSERT / UPDATE / DELETE / 非法 SQL / 沙箱语句限制）、可视化编辑器（分页、新增、更新、删除、空值转换、未知字段与缺主键拦截、无主键表只读、表不存在）、资源校验与凭据轮换零明文泄漏；
-- **网站（白名单代理）**：白名单校验（必填、格式、通配符、入口域名必须在白名单内）、未授权拦截、HTML/CSS 改写、多种子资源与表单代理、白名单内跨主机 `__xh` 代理、白名单外主机与重定向拦截、同域/跨域重定向改写、Cookie 罐与 Basic 认证注入、POST JSON 透传、会话检查器脱敏与重置、演示站点渲染与 Cookie/Storage 同步、iframe 可嵌入性（不下发 frame 禁用头）；
 - 成员范围与逐通道授权、WebSocket 未授权拦截、成员视角配置脱敏（列表/详情/会话描述/WS 文本/错误/审计均不含 ID、地址、公钥、密码）；
 - 演示 SFTP 沙箱上传/下载/重命名/删除、演示桌面启动、演示终端；
 - **RustDesk 协议桥接**：hbbs 密钥交换与打洞/中继请求、hbbr 配对、sodium 端到端握手、登录密码哈希、TestDelay 回显、图形会话二进制 VP9 帧与鼠标/键盘/滚轮/刷新事件转发、错误密码与公钥不匹配的脱敏错误、RustDesk 终端（zstd 压缩输出、resize）、RustDesk 文件传输（列目录、下载、上传含多分块、同目录重命名、跨目录拒绝、删除文件/目录）；
@@ -306,9 +297,6 @@ tests/
 - `direct` 直连模式为明文 TCP（RustDesk 直连协议本身不做流加密），仅应在可信网络或已通过 HTTPS 访问 Jump 的场景下使用；目标主机需开启 RustDesk「IP 直连」（默认端口 21118），且 Jump 服务器需能直接访问该端口。
 - RustDesk 终端与文件传输无界面交互：终端仅转发 stdin/stdout 与窗口行列；文件重命名仅支持同目录；文件上传/下载受 50MB / 256MB 中继上限限制。
 - 浏览器必须支持 WebCodecs；不支持时图形会话会给出明确错误提示，终端与文件管理不受影响。
-- **网站代理**面向常规 HTML / CSS / JS / JSON 内网站点：响应体缓冲上限 25MB，上游 `3xx` 统一以 `302` 映射回网关；依赖 Service Worker、原生 WebSocket 或硬编码外部域名的复杂站点可能需要额外适配。白名单仅按主机名匹配（不区分端口与路径）。
-- **存储池**的 S3 / WebDAV 请求由后端发起，需保证后端到存储端点的网络可达；S3 需具备对象读写与 List 权限（部分兼容服务不支持 ListBuckets 时会回退到配置的默认 Bucket）。
-- **网站代理**面向常规 HTML / CSS / JS / JSON 内网站点：响应体缓冲上限 25MB，上游 `3xx` 统一以 `302` 映射回网关；依赖 Service Worker、原生 WebSocket 或硬编码外部域名的复杂站点可能需要额外适配。白名单仅按主机名匹配（不区分端口与路径）。
 - **存储池**的 S3 / WebDAV 请求由后端发起，需保证后端到存储端点的网络可达；S3 需具备对象读写与 List 权限（部分兼容服务不支持 ListBuckets 时会回退到配置的默认 Bucket）。
 - 演示资源与演示沙箱数据仅用于体验流程，不代表真实主机连通性。
 - 测试套件会在 `127.0.0.1` 临时端口启动真实监听，并启动进程内伪 RustDesk 服务；测试结束自动关闭并清理临时数据目录。

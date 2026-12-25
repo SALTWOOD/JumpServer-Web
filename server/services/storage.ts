@@ -30,8 +30,8 @@ function friendlyStorageError(provider: string, err: unknown): ApiError {
   if (name === 'NoSuchKey' || name === 'NotFound' || /NoSuchKey|404/.test(msg)) return new ApiError(404, '对象或路径不存在', 'storage_not_found')
   if (name === 'InvalidAccessKeyId' || name === 'SignatureDoesNotMatch' || /credential|signature/i.test(msg)) return new ApiError(502, `${provider} 认证失败，请检查存储池密钥`, 'storage_auth_failed')
   if (name === 'AccessDenied' || /AccessDenied|403/.test(msg)) return new ApiError(502, `${provider} 拒绝访问：凭据权限不足`, 'storage_access_denied')
-  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network/i.test(msg)) return new ApiError(502, `${provider} 无法连接：${msg.replace(/\s+/g, ' ').slice(0, 140)}`, 'storage_network_error')
-  return new ApiError(502, `${provider} 操作失败：${msg.replace(/\s+/g, ' ').slice(0, 160)}`, 'storage_error')
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network/i.test(msg)) return new ApiError(502, `${provider} 无法连接`, 'storage_network_error')
+  return new ApiError(502, `${provider} 操作失败`, 'storage_error')
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +239,11 @@ async function davList(ctx: DavCtx, path: string): Promise<FileListing> {
 // ---------------------------------------------------------------------------
 // Shared storage operations
 // ---------------------------------------------------------------------------
+export function storageRootPath(row: ResourceRow): string {
+  if (row.type !== 'storage') throw badRequest('该资源不是存储池')
+  return resolveStoragePath(parseResourceConfig(row) as StorageConfig)
+}
+
 function resolveStoragePath(cfg: StorageConfig, rawPath?: string): string {
   if (cfg.protocol === 'webdav') return davPath(cfg, rawPath)
   if (!rawPath) return cfg.bucket ? `/${cfg.bucket}` : '/'
@@ -323,7 +328,7 @@ export async function storageUpload(row: ResourceRow, rawDir: string, rawName: s
   const cfg = parseResourceConfig(row) as StorageConfig
   const dir = resolveStoragePath(cfg, rawDir || undefined)
   const name = safeFileName(rawName)
-  if (dir === '/' || (cfg.protocol === 's3' && s3Target(dir).key === '')) throw badRequest('请先进入一个 Bucket 或目录再上传')
+  if (cfg.protocol === 's3' && dir === '/') throw badRequest('请先进入一个 Bucket 再上传')
   const target = childPath(dir, name)
   if (isDemo(row)) {
     const st = demoStat(row.id, dir)

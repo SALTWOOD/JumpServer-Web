@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify'
 import { requireUser } from '../lib/auth.js'
 import { ApiError, badRequest, forbidden, replyError } from '../lib/http.js'
-import { audit, safeError } from '../lib/audit.js'
+import { audit } from '../lib/audit.js'
 import { getResourceRow, parseResourceConfig, userCanAccessChannel } from '../lib/resources.js'
 import { startSession } from '../services/sessions.js'
-import { listFiles, downloadFile, uploadFileToDir, makeDirectory, deletePath, renamePath } from '../services/files.js'
-import { listStorage, storageDownload, storageUpload, storageMkdir, storageDelete, storageRename } from '../services/storage.js'
+import { fileRootPath, listFiles, downloadFile, uploadFileToDir, makeDirectory, deletePath, renamePath } from '../services/files.js'
+import { storageRootPath, listStorage, storageDownload, storageUpload, storageMkdir, storageDelete, storageRename } from '../services/storage.js'
 import { getDatabaseSchema, executeQuery, getTableRows, insertTableRow, updateTableRow, deleteTableRow } from '../services/database.js'
 import { DEMO_MODE } from '../config.js'
 import type { Channel, DatabaseConfig, DesktopLaunchResult, QueryResult, ServerConfig, SessionUser } from '../../shared/types.js'
@@ -15,6 +15,25 @@ function requireChannel(user: SessionUser, row: ResourceRow, channel: Channel): 
   if (!userCanAccessChannel(user, row, channel)) {
     throw forbidden(`你没有被授权使用该资源的「${channel === 'desktop' ? '图形会话' : channel === 'shell' ? '命令行会话' : '文件管理'}」`, 'channel_forbidden')
   }
+}
+
+// Members navigate a virtual filesystem rooted at the configured directory.
+function filePaths(row: ResourceRow, user: SessionUser) {
+  const root = user.role === 'admin' ? '/' : row.type === 'storage' ? storageRootPath(row) : fileRootPath(row)
+  const prefix = root === '/' ? '' : root
+  function remote(input = '') {
+    if (!prefix) return input
+    const segments = input.replace(/\\/g, '/').split('/')
+    if (segments.some((segment) => segment.trim() === '..')) throw forbidden('路径超出根目录范围')
+    return [prefix, ...segments.filter((part) => part && part !== '.')].join('/')
+  }
+  function visible(path: string) {
+    if (!prefix) return path
+    if (path === root) return '/'
+    if (!path.startsWith(prefix + '/')) throw forbidden('路径超出根目录范围')
+    return path.slice(prefix.length)
+  }
+  return { remote, visible, virtual: !!prefix }
 }
 
 function contentDisposition(name: string, inline: boolean): string {
@@ -28,7 +47,7 @@ async function readUpload(req: any): Promise<{ filename: string; buffer: Buffer 
     part = await req.file()
   } catch (err: any) {
     if (err?.code === 'FST_REQ_FILE_TOO_LARGE') throw new ApiError(413, '文件超过单次上传大小限制（50MB）', 'file_too_large')
-    throw badRequest(`上传请求无效：${safeError(err)}`)
+    throw badRequest('上传请求无效')
   }
   if (!part) throw badRequest('未接收到上传文件')
   try {
@@ -38,7 +57,7 @@ async function readUpload(req: any): Promise<{ filename: string; buffer: Buffer 
     if (err?.code === 'FST_REQ_FILE_TOO_LARGE' || /File too large/i.test(String(err?.message))) {
       throw new ApiError(413, '文件超过单次上传大小限制（50MB）', 'file_too_large')
     }
-    throw badRequest(`读取上传文件失败：${safeError(err)}`)
+    throw badRequest('读取上传文件失败')
   }
 }
 
@@ -47,7 +66,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
     try {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'desktop')
       const cfg = parseResourceConfig(row) as ServerConfig
       if (!cfg.desktop || cfg.desktop.protocol !== 'rustdesk') throw badRequest('该服务器未配置图形会话', 'channel_missing')
@@ -93,9 +112,13 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      return reply.send(await listFiles(row, path))
+      const paths = filePaths(row, user)
+      const listing = await listFiles(row, paths.remote(path))
+      listing.path = paths.visible(listing.path)
+      for (const entry of listing.entries) entry.path = paths.visible(entry.path)
+      return reply.send(listing)
     } catch (err) {
       return replyError(reply, err)
     }
@@ -106,10 +129,12 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
       const { filename, buffer } = await readUpload(req)
-      const entry = await uploadFileToDir(row, path || '', filename, buffer)
+      const paths = filePaths(row, user)
+      const entry = await uploadFileToDir(row, paths.remote(path), filename, buffer)
+      entry.path = paths.visible(entry.path)
       audit(req, { action: 'files.upload', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `上传文件 ${entry.path}（${entry.size} 字节）` })
       return reply.send({ entry })
     } catch (err) {
@@ -123,9 +148,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path, inline } = req.query as { path?: string; inline?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      const file = await downloadFile(row, path)
+      const file = await downloadFile(row, filePaths(row, user).remote(path))
       audit(req, { action: 'files.download', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `下载文件 ${path}` })
       reply.header('Content-Type', 'application/octet-stream')
       reply.header('Content-Disposition', contentDisposition(file.name, inline === '1'))
@@ -143,9 +168,11 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path } = (req.body || {}) as { path?: string }
       if (!path) throw badRequest('缺少目录路径')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      const entry = await makeDirectory(row, path)
+      const paths = filePaths(row, user)
+      const entry = await makeDirectory(row, paths.remote(path))
+      entry.path = paths.visible(entry.path)
       audit(req, { action: 'files.mkdir', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `新建目录 ${entry.path}` })
       return reply.send({ entry })
     } catch (err) {
@@ -159,9 +186,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      await deletePath(row, path)
+      await deletePath(row, filePaths(row, user).remote(path))
       audit(req, { action: 'files.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除 ${path}` })
       return reply.send({ ok: true })
     } catch (err) {
@@ -175,9 +202,10 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { from, to } = (req.body || {}) as { from?: string; to?: string }
       if (!from || !to) throw badRequest('缺少源路径或目标路径')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      await renamePath(row, from, to)
+      const paths = filePaths(row, user)
+      await renamePath(row, paths.remote(from), paths.remote(to))
       audit(req, { action: 'files.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `重命名 ${from} → ${to}` })
       return reply.send({ ok: true })
     } catch (err) {
@@ -193,9 +221,14 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      return reply.send(await listStorage(row, path))
+      const paths = filePaths(row, user)
+      const listing = await listStorage(row, paths.remote(path))
+      listing.path = paths.visible(listing.path)
+      if (paths.virtual) delete listing.buckets
+      for (const entry of listing.entries) entry.path = paths.visible(entry.path)
+      return reply.send(listing)
     } catch (err) {
       return replyError(reply, err)
     }
@@ -206,10 +239,12 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
       const { filename, buffer } = await readUpload(req)
-      const entry = await storageUpload(row, path || '', filename, buffer)
+      const paths = filePaths(row, user)
+      const entry = await storageUpload(row, paths.remote(path), filename, buffer)
+      entry.path = paths.visible(entry.path)
       audit(req, { action: 'storage.upload', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `上传对象 ${entry.path}（${entry.size} 字节）` })
       return reply.send({ entry })
     } catch (err) {
@@ -223,9 +258,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path, inline } = req.query as { path?: string; inline?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      const file = await storageDownload(row, path)
+      const file = await storageDownload(row, filePaths(row, user).remote(path))
       audit(req, { action: 'storage.download', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `下载对象 ${path}` })
       reply.header('Content-Type', 'application/octet-stream')
       reply.header('Content-Disposition', contentDisposition(file.name, inline === '1'))
@@ -243,9 +278,11 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path } = (req.body || {}) as { path?: string }
       if (!path) throw badRequest('缺少目录路径')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      const entry = await storageMkdir(row, path)
+      const paths = filePaths(row, user)
+      const entry = await storageMkdir(row, paths.remote(path))
+      entry.path = paths.visible(entry.path)
       audit(req, { action: 'storage.mkdir', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `创建目录 ${entry.path}` })
       return reply.send({ entry })
     } catch (err) {
@@ -259,9 +296,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path, type } = req.query as { path?: string; type?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      await storageDelete(row, path, type === 'dir')
+      await storageDelete(row, filePaths(row, user).remote(path), type === 'dir')
       audit(req, { action: 'storage.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除 ${type === 'dir' ? '目录' : '对象'} ${path}` })
       return reply.send({ ok: true })
     } catch (err) {
@@ -275,9 +312,10 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { from, to, type } = (req.body || {}) as { from?: string; to?: string; type?: string }
       if (!from || !to) throw badRequest('缺少源路径或目标路径')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'files')
-      await storageRename(row, from, to, type === 'dir')
+      const paths = filePaths(row, user)
+      await storageRename(row, paths.remote(from), paths.remote(to), type === 'dir')
       audit(req, { action: 'storage.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `移动 ${from} → ${to}` })
       return reply.send({ ok: true })
     } catch (err) {
@@ -310,7 +348,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { database } = req.query as { database?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       return reply.send(await getDatabaseSchema(row, dbName(database)))
     } catch (err) {
@@ -324,7 +362,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { sql, database } = (req.body || {}) as { sql?: string; database?: string }
       if (!sql || !String(sql).trim()) throw badRequest('请输入 SQL 语句')
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       const results: QueryResult[] = await executeQuery(row, String(sql), dbName(database))
       const last = results[results.length - 1]
@@ -349,7 +387,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const q = req.query as { table?: string; database?: string; limit?: string; offset?: string }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       const table = tableName(q.table)
       const data = await getTableRows(row, table, {
@@ -368,7 +406,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const body = (req.body || {}) as { table?: string; database?: string; values?: Record<string, unknown> }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       const table = tableName(body.table)
       const result = await insertTableRow(row, table, body.values, dbName(body.database))
@@ -384,7 +422,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown>; values?: Record<string, unknown> }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       const table = tableName(body.table)
       const result = await updateTableRow(row, table, body.pk, body.values, dbName(body.database))
@@ -400,7 +438,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const body = (req.body || {}) as { table?: string; database?: string; pk?: Record<string, unknown> }
-      const row = getResourceRow(id)
+      const row = getResourceRow(id, user)
       requireChannel(user, row, 'sql')
       const table = tableName(body.table)
       const result = await deleteTableRow(row, table, body.pk, dbName(body.database))

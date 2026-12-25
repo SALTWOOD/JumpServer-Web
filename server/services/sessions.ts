@@ -4,6 +4,32 @@ import { randomId } from '../lib/crypto.js'
 import { clientIp } from '../lib/http.js'
 import { audit } from '../lib/audit.js'
 import type { Channel, ResourceType, SessionDTO, SessionUser } from '../../shared/types.js'
+import { resolveSession } from '../lib/auth.js'
+import { getResourceRow, userCanAccessChannel } from '../lib/resources.js'
+
+const connections = new Map<string, { valid: () => boolean; disconnect: () => void }>()
+
+export function bindConnection(id: string, req: FastifyRequest, resourceId: string, channel: Channel, disconnect: () => void) {
+  const valid = () => {
+    const user = resolveSession(req)
+    if (!user || user.id !== req.user?.id) return false
+    const session = get<{ status: string }>('SELECT status FROM active_sessions WHERE id = ?', id)
+    return session?.status === 'active' && userCanAccessChannel(user, getResourceRow(resourceId), channel)
+  }
+  connections.set(id, { valid, disconnect })
+  return () => { connections.delete(id) }
+}
+
+export function revalidateConnections(): void {
+  for (const [id, connection] of connections) {
+    try {
+      if (connection.valid()) continue
+    } catch {
+      // Missing resources and failed authorization checks both close the transport.
+    }
+    endSession(id, null, '登录或授权已失效')
+  }
+}
 
 export function startSession(input: {
   userId: string
@@ -33,6 +59,9 @@ export function startSession(input: {
 }
 
 export function endSession(id: string, req?: FastifyRequest | null, detail?: string): void {
+  const connection = connections.get(id)
+  connections.delete(id)
+  connection?.disconnect()
   const row = get<any>('SELECT * FROM active_sessions WHERE id = ?', id)
   if (!row || row.status === 'ended') return
   const endedAt = nowIso()
@@ -87,10 +116,16 @@ export function getSessionDTO(id: string): SessionDTO | null {
 }
 
 export function listSessions(filter: { userId?: string; status?: string; limit?: number } = {}): SessionDTO[] {
-  let sql = SESSION_SELECT + ' WHERE 1=1'
+  let sql = SESSION_SELECT + " WHERE s.channel IN ('desktop','shell','files','sql')"
   const params: any[] = []
   if (filter.userId) {
-    sql += ' AND s.user_id = ?'
+    sql += ` AND s.user_id = ? AND EXISTS (
+      SELECT 1 FROM grants g JOIN json_each(g.channels) c ON c.value = s.channel
+      WHERE g.resource_id = s.resource_id AND (
+        (g.subject_type = 'user' AND g.subject_id = s.user_id) OR
+        (g.subject_type = 'group' AND g.subject_id IN (SELECT group_id FROM group_members WHERE user_id = s.user_id))
+      )
+    )`
     params.push(filter.userId)
   }
   if (filter.status === 'active' || filter.status === 'ended') {
@@ -99,7 +134,11 @@ export function listSessions(filter: { userId?: string; status?: string; limit?:
   }
   sql += ' ORDER BY CASE s.status WHEN \'active\' THEN 0 ELSE 1 END, s.started_at DESC LIMIT ?'
   params.push(Math.min(300, filter.limit || 150))
-  return all<any>(sql, ...params).map(toSessionDTO)
+  return all<any>(sql, ...params).map((row) => {
+    const dto = toSessionDTO(row)
+    if (filter.userId) dto.metadata = {}
+    return dto
+  })
 }
 
 export function endAllUserSessions(userId: string): number {
