@@ -15,7 +15,7 @@ services:
       JUMP_TRUST_PROXY: "1"
       JUMP_PROXY_CIDR: "172.30.86.2,127.0.0.1"
     volumes:
-      - jump_data:/app/data
+      - ./data:/app/data
     healthcheck:
       test:
         - CMD
@@ -27,32 +27,8 @@ services:
       start_period: 15s
       retries: 3
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      jump:
-        condition: service_healthy
-    environment:
-      JUMP_DOMAIN: "${JUMP_DOMAIN:?Set JUMP_DOMAIN}"
-    ports:
-      - "80:80"
-      - "443:443"
-    networks:
-      default:
-        ipv4_address: 172.30.86.2
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-
 networks:
   default:
     ipam:
       config:
         - subnet: 172.30.86.0/24
-
-volumes:
-  jump_data:
-  caddy_data:
-  caddy_config:
