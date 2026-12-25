@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { all, get, nowIso, run } from './db.js'
 import { randomToken, sha256hex } from './crypto.js'
 import { clientIp, clientUa, forbidden, unauthorized } from './http.js'
-import { SESSION_TTL_DAYS } from '../config.js'
+import { IS_PROD, SESSION_TTL_DAYS } from '../config.js'
 import type { SessionUser } from '../../shared/types.js'
 
 declare module 'fastify' {
@@ -67,8 +67,7 @@ export function createAuthSession(userId: string, req: FastifyRequest, reply: Fa
     clientIp(req),
     clientUa(req),
   )
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
-  const secure = process.env.JUMP_COOKIE_SECURE === '1' || req.protocol === 'https' || forwardedProto === 'https'
+  const secure = IS_PROD || process.env.JUMP_COOKIE_SECURE === '1' || req.protocol === 'https'
   reply.setCookie(SESSION_COOKIE, token, {
     path: '/',
     httpOnly: true,

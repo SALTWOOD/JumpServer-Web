@@ -5,7 +5,7 @@ import cookie from '@fastify/cookie'
 import multipart from '@fastify/multipart'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
-import { DIST_DIR, IS_PROD } from './config.js'
+import { DEMO_MODE, DIST_DIR, IS_PROD } from './config.js'
 import { seedDemoWorkspace } from './lib/seed.js'
 import { resolveSession } from './lib/auth.js'
 import { ApiError, isSameOrigin } from './lib/http.js'
@@ -20,15 +20,23 @@ import { handleSiteRequest, siteProxyRoutes } from './services/site-proxy.js'
 
 export async function buildApp(): Promise<FastifyInstance> {
   // 演示模式写入示例数据；生产模式空库进入 /setup。
-  if (process.env.JUMP_DEMO_MODE === '1' || (process.env.JUMP_DEMO_MODE === undefined && !IS_PROD)) {
+  if (DEMO_MODE) {
     seedDemoWorkspace()
   }
 
   const app = Fastify({
     logger: false,
-    trustProxy: process.env.JUMP_TRUST_PROXY !== '0',
+    trustProxy: process.env.JUMP_TRUST_PROXY === '1' ? (process.env.JUMP_PROXY_CIDR || '127.0.0.1,::1') : false,
     bodyLimit: 2 * 1024 * 1024,
   })
+
+  if (IS_PROD) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (req.protocol !== 'https') {
+        return reply.code(403).send({ code: 'https_required', error: '请使用 HTTPS' })
+      }
+    })
+  }
 
   await app.register(cookie)
   await app.register(multipart, { limits: { fileSize: 50 * 1024 * 1024, files: 1, fields: 4 } })
@@ -117,7 +125,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Production static assets + SPA fallback
   const hasDist = fs.existsSync(path.join(DIST_DIR, 'index.html'))
-  if (hasDist && IS_PROD) {
+  if (hasDist && (IS_PROD || process.env.NODE_ENV === 'preview')) {
     const assetsDir = `${path.sep}assets${path.sep}`
     await app.register(fastifyStatic, {
       root: DIST_DIR,
@@ -137,7 +145,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (req.method !== 'GET' || url.startsWith('/api') || url.startsWith('/ws') || url.startsWith('/gateway')) {
       return reply.code(404).send({ error: '接口或页面不存在', code: 'not_found' })
     }
-    if (hasDist && IS_PROD) {
+    if (hasDist && (IS_PROD || process.env.NODE_ENV === 'preview')) {
       return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').sendFile('index.html')
     }
     return reply.code(404).send({ error: '前端尚未构建，请先运行 pnpm build', code: 'frontend_not_built' })

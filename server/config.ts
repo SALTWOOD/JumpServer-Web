@@ -4,9 +4,7 @@ import fs from 'node:fs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const IS_PROD = process.env.NODE_ENV === 'production'
-export const DEMO_MODE =
-  process.env.JUMP_DEMO_MODE === '1' ||
-  (process.env.JUMP_DEMO_MODE === undefined && !IS_PROD)
+export const DEMO_MODE = !IS_PROD && (process.env.JUMP_DEMO_MODE ?? '1') === '1'
 export const PORT = Number(process.env.PORT || (IS_PROD ? 3000 : 8787))
 export const HOST = process.env.HOST || '0.0.0.0'
 export const DATA_DIR = process.env.JUMP_DATA_DIR

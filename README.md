@@ -133,7 +133,7 @@ pnpm dev
 
 # 生产模式（构建静态资源后由 Fastify 单端口托管，默认 :3000，首次访问进入 /setup）
 pnpm build
-pnpm start
+JUMP_TRUST_PROXY=1 pnpm start  # 仅限受隔离的 HTTPS 反代后端
 
 # 生产构建 + 演示模式（仅预览/体验用）
 pnpm start:demo
@@ -171,7 +171,7 @@ pnpm start:demo
 | `JUMP_COOKIE_SECURE` | — | 设为 `1` 强制会话 Cookie 带 `Secure`（HTTPS 反代已自动识别时可省略） |
 | `JUMP_WOL_BROADCAST` | `255.255.255.255` | WOL 魔术包发送的广播地址（可设为目标网段定向广播，如 `192.168.0.255`） |
 | `JUMP_WOL_PORT` | `9` | WOL 魔术包目标 UDP 端口 |
-| `JUMP_TRUST_PROXY` | `1` | 设为 `0` 时不信任 `X-Forwarded-*`（仅当 Jump 直接暴露、前方无反向代理时关闭） |
+| `JUMP_TRUST_PROXY` | `0` | 仅在隔离的单层反代后设置为 `1`。默认仅信任回环地址，可用 `JUMP_PROXY_CIDR` 指定代理 IP 或 CIDR。代理必须覆盖所有 X-Forwarded-* 头，生产请求必须为 HTTPS |
 
 服务不会自动读取 `.env` 文件：请通过 shell、systemd、Docker 或 PM2 注入环境变量（或 `set -a; source .env; set +a` 后再启动）。变量清单见 `.env.example`。
 
@@ -182,7 +182,7 @@ pnpm start:demo
 1. **必须 HTTPS**：WebAuthn 只在安全上下文可用（`https://` 域名，或本机 `http://localhost`）。反向代理（Nginx / Caddy / Traefik）终止 TLS 后转发到 Jump 即可。
 2. **RP ID 自动推导**：`rpID` 取请求的 Host（去掉端口），请确保对外域名稳定，且与反向代理传递的 `Host` 头一致。更换域名后旧 Passkey 将不再可用，需要管理员在成员管理中为账号重新绑定。
 3. **主密钥**：设置 `JUMP_MASTER_KEY`（`openssl rand -base64 32`），否则使用自动生成的 `data/master.key`。丢失主密钥将无法解密已托管的凭据，需要重新录入。
-4. **关闭演示模式**：生产默认关闭（`pnpm start` / `NODE_ENV=production`），也可显式设置 `JUMP_DEMO_MODE=0`。数据库为空时开放 `/setup` 创建首个管理员，初始化完成后自动跳转登录。
+4. **关闭演示模式**：生产强制关闭（`pnpm start` / `NODE_ENV=production`），也可显式设置 `JUMP_DEMO_MODE=0`。数据库为空时开放 `/setup` 创建首个管理员，初始化完成后自动跳转登录。
 5. **反向代理**：需要转发 WebSocket（`/ws/desktop/:id`、`/ws/terminal/:id`），适当放宽代理读超时，并保留 `Host` 头。二进制视频帧可能较大，请关闭对 WebSocket 的响应缓冲。
 6. **网络出口**：Jump 服务器需要能访问所配置的 RustDesk rendezvous（`public` 模式访问 `rs-ny.rustdesk.com:21116` 与中继 `21117`；`self` 模式访问自建 hbbs / hbbr 端口），以及 SSH / SFTP 目标主机端口。
 7. **备份与权限**：定期备份 `data/jump.sqlite3`（及 `-wal`/`-shm`）与主密钥；`JUMP_MASTER_KEY` 建议通过密钥管理注入，不要与数据目录放在同一备份中。以低权限专用用户运行进程，限制 `data/` 权限为 `700`。
@@ -190,9 +190,9 @@ pnpm start:demo
 
 ```bash
 pnpm build
-JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="$(openssl rand -base64 32)" \
+JUMP_DEMO_MODE=0 JUMP_MASTER_KEY="${JUMP_MASTER_KEY:?请先注入固定主密钥}" \
   JUMP_PUBLIC_ORIGIN="https://jump.example.com" \
-  JUMP_COOKIE_SECURE=1 \
+  JUMP_TRUST_PROXY=1 JUMP_COOKIE_SECURE=1 \
   NODE_ENV=production PORT=3000 pnpm start
 ```
 

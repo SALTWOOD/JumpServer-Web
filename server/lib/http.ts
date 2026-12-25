@@ -17,9 +17,7 @@ export const notFound = (message = '资源不存在', code = 'not_found') => new
 export const conflict = (message: string, code = 'conflict') => new ApiError(409, message, code)
 
 export function clientIp(req: FastifyRequest): string {
-  const fwd = req.headers['x-forwarded-for']
-  const raw = Array.isArray(fwd) ? fwd[0] : fwd || req.ip || ''
-  return String(raw).split(',')[0].trim().replace(/^::ffff:/, '')
+  return req.ip.replace(/^::ffff:/, '')
 }
 
 export function clientUa(req: FastifyRequest): string {
@@ -35,9 +33,7 @@ export function reqOrigin(req: FastifyRequest): string {
 }
 
 export function requestBaseUrl(req: FastifyRequest): string {
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(',')[0].trim()
-  return `${proto}://${host}`
+  return `${req.protocol}://${req.host}`
 }
 
 export function rpFromRequest(req: FastifyRequest): { origin: string; rpID: string } {
@@ -66,9 +62,10 @@ export function errorPayload(err: unknown): { status: number; body: { error: str
 /** Same-origin check for state-changing API requests and WebSocket upgrades. */
 export function isSameOrigin(req: FastifyRequest): boolean {
   const origin = req.headers.origin
-  if (!origin || origin === 'null') return true
+  if (!origin) return true
+  if (origin === 'null') return false
   const configured = process.env.JUMP_PUBLIC_ORIGIN || process.env.PUBLIC_ORIGIN
-  if (configured && origin.replace(/\/+$/, '') === configured.replace(/\/+$/, '')) return true
+  if (configured) return origin.replace(/\/+$/, '') === configured.replace(/\/+$/, '')
   try {
     const o = new URL(origin)
     const base = new URL(requestBaseUrl(req))
