@@ -1115,10 +1115,18 @@ try {
 
       const login = fake.events.loginRequests[0]
       check('desktop identifies authenticated operator', login.my_name === '陈予安' && !login.my_id.startsWith('jump'))
+      check('desktop audio starts disabled', login.option.disable_audio === 2)
+      const beforeAudio = d.events.length
+      d.send({ type: 'audio', enabled: true })
+      const audio = await d.nextBinary(beforeAudio, 4000)
+      check('opt-in forwards Opus', audio.header.c === 'opus' && audio.data.equals(Buffer.from([0xf8, 0xff, 0xfe])))
+      d.send({ type: 'audio', enabled: false })
+      await waitFor(() => fake.events.desktopMessages.some(m => m.misc?.option?.disable_audio === 2), 4000)
       d.send({ type: 'ping', t: 4242 })
       const pong = await d.json((m) => m.type === 'pong', 4000, 'pong')
       check('ping → pong echoes timestamp', pong.t === 4242)
 
+      check('mute drops further Opus packets', d.events.filter(e => e.header?.c === 'opus').length === 1)
       const frameIdx = d.events.length
       d.send({ type: 'mouse', mask: 0, x: 500, y: 400, modifiers: [] })
       d.send({ type: 'mouse', mask: 9, x: 510, y: 410, modifiers: [] })

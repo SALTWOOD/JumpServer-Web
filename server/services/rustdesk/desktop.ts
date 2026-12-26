@@ -183,6 +183,7 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   }
 
   const active = session
+  let audioEnabled = false
   let sentReady = false
   let warnedRawFrame = false
   sendJson(socket, { type: 'ready', sessionId, protocol: 'rustdesk', demo: false })
@@ -199,6 +200,13 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
   active.onMessage((msg: RdMessage) => {
     if (socket.readyState !== 1) return
     try {
+      if (msg.audio_frame) {
+        const data = msg.audio_frame.data
+        if (audioEnabled && data?.length && data.length <= 4096 && socket.bufferedAmount < 512 * 1024) {
+          sendBinaryFrame(socket, 'opus', true, 0, 0, data)
+        }
+        return
+      }
       if (msg.video_frame) {
         const vf = msg.video_frame
         const display = Number(vf.display || 0)
@@ -261,7 +269,11 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
     }
     if (!msg || typeof msg !== 'object') return
     try {
-      if (msg.type === 'ping') {
+      if (msg.type === 'audio' && typeof msg.enabled === 'boolean') {
+        if (audioEnabled === msg.enabled) return
+        active.send({ misc: { option: { disable_audio: msg.enabled ? 1 : 2 } } })
+        audioEnabled = msg.enabled
+      } else if (msg.type === 'ping') {
         sendJson(socket, { type: 'pong', t: Number(msg.t || 0) })
       } else if (msg.type === 'mouse') {
         const maskRaw = Number(msg.mask)

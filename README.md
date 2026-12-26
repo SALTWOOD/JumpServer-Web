@@ -28,7 +28,7 @@ Jump 是一套可远程访问的 Web 跳板平台：成员只用 **Passkey（Web
 
 | 通道 | 可用协议 | 说明 |
 | --- | --- | --- |
-| `desktop` 图形会话 | **RustDesk** | Jump 后端桥接 RustDesk 协议；视频流与输入事件经 `/ws/desktop/:id` 中继，浏览器仅看到编码视频帧 |
+| `desktop` 图形会话 | **RustDesk** | Jump 后端桥接 RustDesk 协议；视频流与输入事件经 `/ws/desktop/:id` 中继，音频默认关闭，可在查看器右上角开启 |
 | `shell` 命令行会话 | **SSH**（Jump 经 `ssh2` 中继）· **RustDesk 终端**（`TerminalAction`/`TerminalResponse` 桥接） | RustDesk 终端默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
 | `files` 文件管理 | **SFTP**（Jump 经 `ssh2` 中继）· **RustDesk 文件传输**（`FileAction`/`FileResponse` 桥接） | RustDesk 文件传输默认复用图形会话的 RustDesk 配置，也可单独覆盖 |
 
@@ -103,7 +103,7 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 
 ### 远程桌面与文件
 
-图形会话向被控端显示 Jump 登录用户的名称，并使用随机会话标识。点右上角全屏或按 F11，手机若未自动旋转请手动横屏。键盘图标展开常用控制键。退出全屏保留连接，关闭窗口结束会话。
+图形会话向被控端显示 Jump 登录用户的名称，并使用随机会话标识。点右上角全屏或按 F11，手机若未自动旋转请手动横屏。键盘图标展开常用控制键，声音每次连接默认关闭。退出全屏保留连接，关闭窗口结束会话。
 
 ### WOL 远程唤醒
 
@@ -303,7 +303,7 @@ tests/
 
 ## 8. 已知边界
 
-- **图形会话仅支持 RustDesk**，且仅处理编码视频帧（VP9 / VP8 / AV1 / H.264 / H.265）；H.264/H.265 依赖浏览器硬件解码能力，默认协商 VP9。目标主机若发送原始 RGB/YUV 帧会返回 `unsupported_frame` 提示；音频、剪贴板暂未桥接。
+- **图形会话仅支持 RustDesk**，且仅处理编码视频帧（VP9 / VP8 / AV1 / H.264 / H.265）；H.264/H.265 依赖浏览器硬件解码能力，默认协商 VP9。目标主机若发送原始 RGB/YUV 帧会返回 `unsupported_frame` 提示；远端声音使用 Opus，需浏览器支持 AudioDecoder，且被控端允许音频采集。剪贴板暂未桥接。
 - 未配置 Public Key 时，若自建 hbbs 启用了加密握手会直接报错；若服务器未发送 `KeyExchange`（旧版）则跳过服务器验签，但仍会与主机进行端到端加密。
 - `direct` 直连模式为明文 TCP（RustDesk 直连协议本身不做流加密），仅应在可信网络或已通过 HTTPS 访问 Jump 的场景下使用；目标主机需开启 RustDesk「IP 直连」（默认端口 21118），且 Jump 服务器需能直接访问该端口。
 - RustDesk 终端与文件传输无界面交互：终端仅转发 stdin/stdout 与窗口行列；文件重命名仅支持同目录；文件上传/下载受 50MB / 256MB 中继上限限制。

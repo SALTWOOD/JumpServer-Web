@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  X, RotateCw, Maximize2, Minimize2, ShieldCheck, Loader2, AlertTriangle, Keyboard, Lock, Radio, CircleAlert,
+  Volume2, VolumeX, X, RotateCw, Maximize2, Minimize2, ShieldCheck, Loader2, AlertTriangle, Keyboard, Lock, Radio, CircleAlert,
 } from 'lucide-vue-next'
 import DemoDesktop from '@/components/DemoDesktop.vue'
 import { api } from '@/lib/api'
@@ -261,6 +261,65 @@ function closeSocketSilently(): void {
   }
 }
 
+const audioOn = ref(false)
+let audioContext: AudioContext | undefined
+let audioDecoder: AudioDecoder | undefined
+
+function stopAudio() {
+  if (audioOn.value && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'audio', enabled: false }))
+  audioOn.value = false
+  if (audioDecoder && audioDecoder.state !== 'closed') audioDecoder.close()
+  audioDecoder = undefined
+  void audioContext?.close()
+  audioContext = undefined
+}
+
+async function toggleAudio() {
+  if (audioContext) return stopAudio()
+  if (!window.AudioDecoder || !window.AudioContext) return showNotice('浏览器不支持远程音频')
+  const failed = () => {
+    stopAudio()
+    showNotice('音频不可用')
+  }
+  try {
+    const ctx = new AudioContext({ latencyHint: 'interactive' })
+    audioContext = ctx
+    await ctx.resume()
+    if (audioContext !== ctx) return
+    let next = 0
+    audioDecoder = new AudioDecoder({
+      error: () => { if (audioContext === ctx) failed() },
+      output(frame) {
+        try {
+          if (audioContext !== ctx || next > ctx.currentTime + 0.2) return
+          const buffer = ctx.createBuffer(frame.numberOfChannels, frame.numberOfFrames, frame.sampleRate)
+          for (let i = 0; i < frame.numberOfChannels; i++) {
+            frame.copyTo(buffer.getChannelData(i), { planeIndex: i, format: 'f32-planar' })
+          }
+          const source = ctx.createBufferSource()
+          source.buffer = buffer
+          source.connect(ctx.destination)
+          if (next < ctx.currentTime) next = ctx.currentTime + 0.04
+          source.start(next)
+          next += buffer.duration
+        } finally {
+          frame.close()
+        }
+      },
+    })
+    audioDecoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 })
+    if (ws?.readyState !== WebSocket.OPEN) return stopAudio()
+    ws.send(JSON.stringify({ type: 'audio', enabled: true }))
+    audioOn.value = true
+  } catch {
+    failed()
+  }
+}
+
+watch(phase, value => {
+  if (value !== 'streaming') stopAudio()
+})
+
 async function handleBinary(buf: ArrayBuffer): Promise<void> {
   if (buf.byteLength < 4) return
   const view = new DataView(buf)
@@ -273,6 +332,12 @@ async function handleBinary(buf: ArrayBuffer): Promise<void> {
     return
   }
   const data = new Uint8Array(buf, 4 + headerLen)
+  if (header.c === 'opus') {
+    if (audioOn.value && audioDecoder?.state === 'configured' && audioDecoder.decodeQueueSize < 10) {
+      audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(performance.now() * 1000), data }))
+    }
+    return
+  }
   decodeFrame(String(header.c || ''), !!header.k, Number(header.d || 0), data)
 }
 
@@ -388,6 +453,7 @@ function connect(): void {
 }
 
 function teardownStream(): void {
+  stopAudio()
   if (moveRaf) cancelAnimationFrame(moveRaf)
   moveRaf = 0
   pendingMove = null
@@ -842,6 +908,10 @@ const errorHint = computed(() => {
                 <template v-if="!demoMode"><span>·</span><span class="truncate">{{ bridgeInfo }}</span></template>
               </div>
             </div>
+            <button v-if="!demoMode" class="btn btn-ghost btn-icon" :disabled="phase !== 'streaming'"
+              :aria-pressed="audioOn" :title="audioOn ? '关闭声音' : '开启声音'" @click="toggleAudio">
+              <Volume2 v-if="audioOn" :size="18" /><VolumeX v-else :size="18" />
+            </button>
             <button v-if="!demoMode" class="btn btn-ghost btn-icon" title="控制键" aria-label="控制键"
               :aria-expanded="keysOpen" @click="keysOpen = !keysOpen">
               <Keyboard :size="18" />
@@ -1013,7 +1083,7 @@ const errorHint = computed(() => {
   overflow: auto;
 }
 .rd-keys .btn, .rd-head button { min-height: 40px; min-width: 40px; }
-.rd-head [aria-expanded=true] { background: var(--accent-soft); color: var(--accent-text); }
+.rd-head [aria-pressed=true], .rd-head [aria-expanded=true] { background: var(--accent-soft); color: var(--accent-text); }
 @media (max-width: 700px), (max-height: 500px) {
   .rd-card:not(.expanded) { height: 94dvh; }
   .rd-head { gap: 4px; padding: 4px 8px; }

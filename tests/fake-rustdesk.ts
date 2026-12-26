@@ -192,6 +192,9 @@ export async function startFakeRustDesk(opts: FakeRustDeskOptions): Promise<Fake
           events.desktopMessages.push(msg)
         }
         if (msg.test_delay) events.testDelayEchoes += 1
+        if (msg.misc?.option?.disable_audio) {
+          sendMessage({ audio_frame: { data: Buffer.from([0xf8, 0xff, 0xfe]) } })
+        }
         if (msg.misc?.refresh_video) {
           events.refreshes += 1
           sendVideo(true)
