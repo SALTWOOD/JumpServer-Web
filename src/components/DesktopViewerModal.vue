@@ -486,8 +486,11 @@ function remotePoint(ev: { clientX: number; clientY: number }): { x: number; y: 
   if (rect.width <= 0 || rect.height <= 0) return null
   const d = displayRect()
   if (!d) return null
-  const rx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
-  const ry = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+  const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height)
+  const width = canvas.width * scale
+  const height = canvas.height * scale
+  const rx = Math.max(0, Math.min(1, (ev.clientX - rect.left - (rect.width - width) / 2) / width))
+  const ry = Math.max(0, Math.min(1, (ev.clientY - rect.top - (rect.height - height) / 2) / height))
   return { x: Math.round(d.x + rx * d.w), y: Math.round(d.y + ry * d.h) }
 }
 
@@ -674,27 +677,76 @@ function onStageBlur(): void {
   focused.value = false
 }
 
-function toggleFullscreen(): void {
-  const el = stageRef.value
+const viewer = ref<HTMLElement | null>(null)
+const keysOpen = ref(false)
+const shortcuts: [string, ...string[]][] = [
+  ['Esc', 'Escape'], ['Tab', 'Tab'], ['回车', 'Enter'], ['退格', 'Backspace'], ['Del', 'Delete'],
+  ['←', 'ArrowLeft'], ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['→', 'ArrowRight'],
+  ['Ctrl+C', 'ControlLeft', 'KeyC'], ['Ctrl+V', 'ControlLeft', 'KeyV'],
+  ['Alt+Tab', 'AltLeft', 'Tab'], ['Ctrl+Alt+Del', 'ControlLeft', 'AltLeft', 'Delete'],
+]
+
+function tapShortcut([, ...codes]: string[]) {
+  if (phase.value !== 'streaming') return
+  const events = codes.map(code => new KeyboardEvent('keydown', {
+    code, ctrlKey: codes.includes('ControlLeft'), altKey: codes.includes('AltLeft'),
+  }))
+  for (const event of events) sendKey(true, event)
+  for (const event of events.reverse()) sendKey(false, event)
+  stageRef.value?.focus()
+}
+
+let locked = false
+function leaveFullscreen() {
+  keysOpen.value = false
+  isFullscreen.value = false
+  if (locked) screen.orientation.unlock()
+  locked = false
+  if (viewer.value && document.fullscreenElement === viewer.value) {
+    void document.exitFullscreen().catch(() => {})
+  }
+}
+
+async function toggleFullscreen() {
+  if (isFullscreen.value) return leaveFullscreen()
+  const el = viewer.value
   if (!el) return
-  if (!document.fullscreenElement) {
-    el.requestFullscreen?.().catch(() => {})
-  } else {
-    document.exitFullscreen?.().catch(() => {})
+  isFullscreen.value = true
+  stageRef.value?.focus()
+  try {
+    await el.requestFullscreen({ navigationUI: 'hide' })
+  } catch {
+    // Keep a viewport-sized viewer where native fullscreen is unavailable.
+    return
+  }
+  if (matchMedia('(pointer: coarse)').matches && isFullscreen.value) {
+    const orientation = screen.orientation as ScreenOrientation & { lock(mode: 'landscape'): Promise<void> }
+    try {
+      await orientation.lock('landscape')
+      if (isFullscreen.value) locked = true
+      else orientation.unlock()
+    } catch {
+      // Portrait CSS prompts for manual rotation.
+    }
   }
 }
 
 function onFullscreenChange(): void {
-  isFullscreen.value = !!document.fullscreenElement
+  if (!document.fullscreenElement) leaveFullscreen()
 }
 
 function onVisibilityKey(e: KeyboardEvent): void {
   // While the session is open and focus is inside the viewer (or nothing else is focused),
   // keep keyboard focus on the remote stage.
-  if (!props.open || demoMode.value) return
+  if (!props.open) return
+  if (e.key === 'Escape' && isFullscreen.value) {
+    e.stopPropagation()
+    leaveFullscreen()
+  }
   if (e.key === 'F11') {
     e.preventDefault()
-    toggleFullscreen()
+    e.stopPropagation()
+    if (!e.repeat) void toggleFullscreen()
   }
 }
 
@@ -704,6 +756,7 @@ watch(
     if (open) {
       connect()
     } else {
+      leaveFullscreen()
       teardownStream()
     }
   },
@@ -717,6 +770,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  leaveFullscreen()
   if (tickTimer) window.clearInterval(tickTimer)
   if (noticeTimer) window.clearTimeout(noticeTimer)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
@@ -761,6 +815,8 @@ const errorHint = computed(() => {
         @mousedown.self="closeModal"
       >
         <div
+          ref="viewer"
+          :class="{ expanded: isFullscreen }"
           class="rd-card flex w-full flex-col overflow-hidden rounded-2xl border shadow-2xl"
           :style="{ background: 'var(--surface)', borderColor: 'var(--border)', boxShadow: 'var(--shadow-lg)' }"
           role="dialog"
@@ -768,7 +824,7 @@ const errorHint = computed(() => {
           :aria-label="`${resourceName} RustDesk 会话`"
         >
           <!-- header -->
-          <div class="flex shrink-0 items-center gap-3 border-b px-4 py-3 sm:px-5" style="border-color: var(--border)">
+          <div class="rd-head flex shrink-0 items-center gap-3 border-b px-4 py-3 sm:px-5" style="border-color: var(--border)">
             <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl" style="background: var(--violet-soft); color: var(--violet)">
               <ShieldCheck :size="16" />
             </span>
@@ -786,15 +842,19 @@ const errorHint = computed(() => {
                 <template v-if="!demoMode"><span>·</span><span class="truncate">{{ bridgeInfo }}</span></template>
               </div>
             </div>
+            <button v-if="!demoMode" class="btn btn-ghost btn-icon" title="控制键" aria-label="控制键"
+              :aria-expanded="keysOpen" @click="keysOpen = !keysOpen">
+              <Keyboard :size="18" />
+            </button>
             <button
-              v-if="!demoMode"
               type="button"
-              class="btn btn-ghost btn-icon btn-sm"
+              class="btn btn-ghost"
               :title="isFullscreen ? '退出全屏' : '全屏'"
               @click="toggleFullscreen"
             >
               <Minimize2 v-if="isFullscreen" :size="15" />
               <Maximize2 v-else :size="15" />
+              {{ isFullscreen ? '退出全屏' : '全屏' }}
             </button>
             <button type="button" class="btn btn-ghost btn-icon btn-sm" title="结束会话并关闭" @click="closeModal">
               <X :size="16" />
@@ -802,6 +862,7 @@ const errorHint = computed(() => {
           </div>
 
           <!-- stage -->
+          <div v-if="isFullscreen" class="rotate-hint">请将手机旋转至横屏</div>
           <div
             ref="stageRef"
             tabindex="0"
@@ -902,8 +963,12 @@ const errorHint = computed(() => {
             </div>
           </div>
 
+          <div v-if="keysOpen && !demoMode" class="rd-keys" role="group" aria-label="远程控制键">
+            <button v-for="key in shortcuts" :key="key[0]" class="btn btn-sm"
+              :disabled="phase !== 'streaming'" @click="tapShortcut(key)">{{ key[0] }}</button>
+          </div>
           <!-- footer -->
-          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-[11.5px] sm:px-5" style="border-color: var(--border); background: var(--surface-2)">
+          <div class="rd-footer flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-[11.5px] sm:px-5" style="border-color: var(--border); background: var(--surface-2)">
             <div class="flex min-w-0 items-center gap-2 text-3">
               <ShieldCheck :size="13" class="shrink-0" style="color: var(--accent-text)" />
               <span>{{ demoMode ? '演示桌面' : '连接信息与凭据仅保存在后端' }}</span>
@@ -926,10 +991,39 @@ const errorHint = computed(() => {
 .rd-stage:focus {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
 }
-.rd-stage:fullscreen {
-  width: 100vw;
-  height: 100vh;
-  background: #000;
+.rd-card.expanded {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.expanded .rd-footer, .rotate-hint { display: none; }
+.expanded .rd-canvas { width: 100%; height: 100%; object-fit: contain; }
+.rd-keys {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 6px;
+  max-height: 36dvh;
+  overflow: auto;
+}
+.rd-keys .btn, .rd-head button { min-height: 40px; min-width: 40px; }
+.rd-head [aria-expanded=true] { background: var(--accent-soft); color: var(--accent-text); }
+@media (max-width: 700px), (max-height: 500px) {
+  .rd-card:not(.expanded) { height: 94dvh; }
+  .rd-head { gap: 4px; padding: 4px 8px; }
+  .rd-head > span, .rd-head .badge, .rd-head .mono ~ *, .rd-footer { display: none; }
+  .rd-head button { padding: 0 8px; }
+  .rd-keys .btn { padding: 0 9px; }
+}
+@media (orientation: portrait) and (pointer: coarse), (orientation: portrait) and (max-width: 600px) {
+  .rotate-hint { display: grid; place-items: center; flex: 1; }
+  .expanded .rd-stage, .expanded .rd-keys { display: none; }
 }
 .rd-canvas {
   max-width: 100%;

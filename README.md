@@ -101,6 +101,10 @@ Jump 后端不是简单转发 TCP，而是完整实现 RustDesk 线协议并与�
 - **文件传输**：`read_dir`、`send`（下载：`digest → send_confirm → block* → done`）、`receive`（上传：对端 `digest` 握手 → 64KB 分块 → `done`）、`create`（mkdir）、`rename`（同目录）、`remove_file`、`remove_dir`；`block/file_response.data.compressed` 支持 zstd。浏览器路径为以 `/` 为根的虚拟路径，Windows 主机盘符映射为 `/C:` 等节点；单次上传上限 50MB、下载上限 256MB。
 - **信息隐藏**：RustDesk ID、hbbs/hbbr 地址与端口、Public Key、访问密码只存在于后端配置、保险库与后端到主机的连接中；成员 DTO、会话描述、WebSocket 文本消息、错误消息与审计日志中均不出现（错误统一映射为中文提示，如「RustDesk 访问密码错误…」）。排查问题时可在服务端设置 `JUMP_RUSTDESK_DEBUG=1` 打印桥接日志（仅服务端控制台，不进入浏览器）。
 
+### 远程桌面与文件
+
+点右上角全屏或按 F11，手机若未自动旋转请手动横屏。键盘图标展开常用控制键。退出全屏保留连接，关闭窗口结束会话。
+
 ### WOL 远程唤醒
 
 - 在资源的「编辑配置」中填写 **MAC 地址**（支持 `AA:BB:CC:DD:EE:FF`、`AA-BB-...`、`AABB.CCDD.EEFF` 或 12 位十六进制），保存时统一规范化为大写冒号格式；组播、全零地址会被拒绝。
