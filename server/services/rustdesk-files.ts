@@ -1,10 +1,11 @@
 import { zstdDecompressSync } from 'node:zlib'
 import { ApiError, badRequest, forbidden } from '../lib/http.js'
 import type { ResourceRow } from '../lib/resources.js'
-import { getEffectiveAccess } from '../lib/resources.js'
+import { resolveSessionHash } from '../lib/auth.js'
+import { getResourceRow, userCanAccessChannel, getEffectiveAccess } from '../lib/resources.js'
 import type { FileListing, ResourceFileEntry, ServerConfig } from '../../shared/types.js'
 import { DEMO_MODE } from '../config.js'
-import { normalizeServerConfig, resolveRustDeskEndpoint, resolveRustDeskPassword, rustDeskDebugLogger } from './rustdesk/config.js'
+import { resolveRustDeskEndpoint, resolveRustDeskPassword, rustDeskDebugLogger } from './rustdesk/config.js'
 import { connectRustDesk, type RdMessage, type RustDeskSession } from './rustdesk/session.js'
 
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
@@ -90,6 +91,7 @@ function mapPeerFileError(err: any): ApiError {
 class RdFileClient {
   client: RustDeskSession
   private queue: RdMessage[] = []
+  private receiving = false
   private waiters: { resolve: (m: RdMessage) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }[] = []
   private closedReason = ''
   private unsubMessage: () => void
@@ -102,6 +104,8 @@ class RdFileClient {
   }
 
   dispose(): void {
+    this.failAll('文件会话已关闭')
+    this.queue.length = 0
     try {
       this.unsubMessage()
       this.unsubClose()
@@ -124,7 +128,7 @@ class RdFileClient {
       this.failAll(String(m.misc.close_reason))
       return
     }
-    if (!m.file_response && !m.file_action) return
+    if (!this.receiving || (!m.file_response && !m.file_action)) return
     const w = this.waiters.shift()
     if (w) {
       clearTimeout(w.timer)
@@ -153,7 +157,13 @@ class RdFileClient {
     })
   }
 
+  endOperation() {
+    this.receiving = false
+    this.queue.length = 0
+  }
+
   send(action: Record<string, any>): void {
+    this.receiving = true
     this.client.send({ file_action: action })
   }
 
@@ -178,11 +188,114 @@ function isDemoRow(row: ResourceRow): boolean {
   return !!row.is_demo && DEMO_MODE
 }
 
-async function withRdFiles<T>(
-  row: ResourceRow,
-  cfg: ServerConfig,
-  fn: (client: RdFileClient, peerPlatform: string) => Promise<T>,
-): Promise<T> {
+type FileScope = { pool: FileSessionPool; hash: string; view: string }
+export type FileResource = ResourceRow & { fileScope?: FileScope }
+type Operation<T> = (client: RdFileClient, peerPlatform: string) => Promise<T>
+
+class FileLease {
+  private client?: RdFileClient
+  private abort = new AbortController()
+  private tail = Promise.resolve()
+  private pending = 0
+  private lastUsed = Date.now()
+
+  constructor(readonly hash: string, readonly resourceId: string, readonly version: string) {}
+
+  valid() {
+    if (this.abort.signal.aborted || this.client?.client.isClosed) return false
+    if (!this.pending && Date.now() - this.lastUsed >= 5 * 60_000) return false
+    try {
+      const user = resolveSessionHash(this.hash)
+      const row = getResourceRow(this.resourceId)
+      return !!user && row.updated_at === this.version && userCanAccessChannel(user, row, 'files')
+    } catch {
+      return false
+    }
+  }
+
+  close() {
+    this.abort.abort()
+    this.client?.dispose()
+    this.client = undefined
+  }
+
+  async run<T>(row: ResourceRow, cfg: ServerConfig, fn: Operation<T>): Promise<T> {
+    // ReadDir replies have no unique job ID. Serialize commands, including the first login.
+    if (this.pending >= 16) throw new ApiError(429, '文件操作过多，请稍后重试', 'files_busy')
+    this.pending++
+    const previous = this.tail
+    let release!: () => void
+    this.tail = new Promise<void>(resolve => { release = resolve })
+    await previous
+    try {
+      if (!this.valid()) throw forbidden('文件会话已失效')
+      if (!this.client) {
+        this.client = await openClient(row, cfg, this.abort.signal)
+        if (!this.valid()) throw forbidden('文件会话已失效')
+      }
+      return await fn(this.client, this.client.client.peerInfo.platform || '')
+    } catch (err) {
+      // Never replay a command whose completion is uncertain.
+      this.close()
+      throw err
+    } finally {
+      this.client?.endOperation()
+      this.pending--
+      this.lastUsed = Date.now()
+      release()
+    }
+  }
+}
+
+export class FileSessionPool {
+  private leases = new Map<string, FileLease>()
+  private timer = setInterval(() => {
+    for (const [key, lease] of this.leases) {
+      if (!lease.valid()) this.release(key)
+    }
+  }, 15_000).unref()
+
+  private release(key: string) {
+    this.leases.get(key)?.close()
+    this.leases.delete(key)
+  }
+
+  disconnect(hash: string, id: string, view: string) {
+    this.release(JSON.stringify([hash, id, view]))
+  }
+
+  shutdown() {
+    clearInterval(this.timer)
+    for (const key of this.leases.keys()) this.release(key)
+  }
+
+  acquire(hash: string, row: ResourceRow, view: string) {
+    const key = JSON.stringify([hash, row.id, view])
+    const existing = this.leases.get(key)
+    if (existing && existing.version === row.updated_at && existing.valid()) return existing
+    this.release(key)
+    const owned = [...this.leases.values()].filter(item => item.hash === hash)
+    if (owned.length >= 8 || this.leases.size >= 256) {
+      throw new ApiError(429, '文件会话过多，请关闭闲置页面', 'files_busy')
+    }
+    const lease = new FileLease(hash, row.id, row.updated_at)
+    this.leases.set(key, lease)
+    return lease
+  }
+}
+
+async function withRdFiles<T>(row: FileResource, cfg: ServerConfig, fn: Operation<T>): Promise<T> {
+  const scope = row.fileScope
+  if (scope) return scope.pool.acquire(scope.hash, row, scope.view).run(row, cfg, fn)
+  const client = await openClient(row, cfg)
+  try {
+    return await fn(client, client.client.peerInfo.platform || '')
+  } finally {
+    client.dispose()
+  }
+}
+
+async function openClient(row: ResourceRow, cfg: ServerConfig, signal?: AbortSignal): Promise<RdFileClient> {
   if (isDemoRow(row)) throw badRequest('演示资源使用内置演示文件系统')
   if (cfg.files?.protocol !== 'rustdesk') throw badRequest('该资源未启用 RustDesk 文件传输')
   const endpoint = resolveRustDeskEndpoint(cfg, 'files')
@@ -200,6 +313,7 @@ async function withRdFiles<T>(
       endpoint,
       password,
       channel: 'files',
+      signal,
       log,
     })
   } catch (err: any) {
@@ -208,17 +322,12 @@ async function withRdFiles<T>(
     const message = 'RustDesk 文件传输连接失败'
     throw new ApiError(502, message, code)
   }
-  const client = new RdFileClient(session)
-  try {
-    return await fn(client, session.peerInfo.platform || '')
-  } finally {
-    client.dispose()
-  }
+  return new RdFileClient(session)
 }
 
 // ---------------------------------------------------------------------- operations
 
-export async function listRustDeskFiles(row: ResourceRow, cfg: ServerConfig, rawPath?: string): Promise<FileListing> {
+export async function listRustDeskFiles(row: FileResource, cfg: ServerConfig, rawPath?: string): Promise<FileListing> {
   const root = rdVirtualRoot(cfg)
   const vpath = normalizeVirtual(root, rawPath)
   return withRdFiles(row, cfg, async (client, platform) => {
@@ -266,7 +375,7 @@ export async function listRustDeskFiles(row: ResourceRow, cfg: ServerConfig, raw
 }
 
 export async function downloadRustDeskFile(
-  row: ResourceRow,
+  row: FileResource,
   cfg: ServerConfig,
   rawPath: string,
 ): Promise<{ name: string; data: Buffer }> {
@@ -324,7 +433,7 @@ export async function downloadRustDeskFile(
 }
 
 export async function uploadRustDeskFile(
-  row: ResourceRow,
+  row: FileResource,
   cfg: ServerConfig,
   rawDir: string,
   rawName: string,
@@ -394,7 +503,7 @@ export async function uploadRustDeskFile(
   })
 }
 
-export async function mkdirRustDesk(row: ResourceRow, cfg: ServerConfig, rawPath: string): Promise<ResourceFileEntry> {
+export async function mkdirRustDesk(row: FileResource, cfg: ServerConfig, rawPath: string): Promise<ResourceFileEntry> {
   const root = rdVirtualRoot(cfg)
   const vpath = normalizeVirtual(root, rawPath)
   if (vpath === root) throw badRequest('目录已存在')
@@ -406,7 +515,7 @@ export async function mkdirRustDesk(row: ResourceRow, cfg: ServerConfig, rawPath
   })
 }
 
-export async function deleteRustDeskPath(row: ResourceRow, cfg: ServerConfig, rawPath: string): Promise<void> {
+export async function deleteRustDeskPath(row: FileResource, cfg: ServerConfig, rawPath: string): Promise<void> {
   const root = rdVirtualRoot(cfg)
   const vpath = normalizeVirtual(root, rawPath)
   if (vpath === root || /^\/[a-z]:$/i.test(vpath)) throw forbidden('不能删除根目录')
@@ -445,7 +554,7 @@ export async function deleteRustDeskPath(row: ResourceRow, cfg: ServerConfig, ra
 }
 
 export async function renameRustDeskPath(
-  row: ResourceRow,
+  row: FileResource,
   cfg: ServerConfig,
   rawFrom: string,
   rawTo: string,

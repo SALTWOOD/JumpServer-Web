@@ -1258,22 +1258,28 @@ try {
     // ---------------- RustDesk file transfer bridge (inherit desktop config) -
     {
       const base = `/api/files/${bridgeId}`
-      const list = await member.req('GET', `${base}/list`)
+      const fileLogins = () => fake.events.loginRequests.filter(r => r.file_transfer).length
+      const startLogins = fileLogins()
+      const list = await member.req('GET', `${base}/list?view=relay`)
       const l = parse(list)
       check('RustDesk files list virtual root / via bridge', list.statusCode === 200 && l.protocol === 'rustdesk' && l.demo === false && l.path === '/', list.body.slice(0, 220))
       check('listing maps FileEntry types (dir/file + size)', l.entries?.some((e: any) => e.name === 'docs' && e.type === 'dir') && l.entries?.some((e: any) => e.name === 'hello.txt' && e.type === 'file' && e.size === 24), JSON.stringify(l.entries)?.slice(0, 220))
       check('file transfer login used RustDesk file_transfer channel (conn_type=1)', fake.events.punchRequests.some((p) => p.conn_type === 1) && fake.events.loginRequests.some((x) => !!x.file_transfer))
 
-      const docs = parse(await member.req('GET', `${base}/list?path=/docs`))
+      const docs = parse(await member.req('GET', `${base}/list?view=relay&path=/docs`))
       check('nested directory listing works', docs.entries?.some((e: any) => e.name === 'readme.md' && e.size === 9), JSON.stringify(docs.entries))
 
-      const escape = await member.req('GET', `${base}/list?path=/../etc`)
+      const escape = await member.req('GET', `${base}/list?view=relay&path=/../etc`)
       check('RustDesk virtual path escaping root is rejected → 403', escape.statusCode === 403, `got ${escape.statusCode}`)
 
-      const dl = await member.req('GET', `${base}/download?path=/hello.txt`)
+      const dl = await member.req('GET', `${base}/download?view=relay&path=/hello.txt`)
       check('download relays full file content', dl.statusCode === 200 && dl.body === 'hello from fake rustdesk', `status=${dl.statusCode} body=${dl.body.slice(0, 60)}`)
-      const dlInline = await member.req('GET', `${base}/download?path=/hello.txt&inline=1`)
+      const dlInline = await member.req('GET', `${base}/download?view=relay&path=/hello.txt&inline=1`)
       check('inline download supported via bridge', dlInline.statusCode === 200 && String(dlInline.headers['content-disposition']).startsWith('inline;'))
+
+      const again = await member.req('GET', `${base}/list?view=relay`)
+      check('relay keeps a single login across navigation, downloads and preview', again.statusCode === 200 && fileLogins() === startLogins + 1)
+      await member.req('POST', `${base}/disconnect?view=relay`)
 
       const missing = await member.req('GET', `${base}/download?path=/nope.txt`)
       check('missing remote file maps to 404', missing.statusCode === 404 && parse(missing).code === 'files_not_found', missing.body.slice(0, 140))
@@ -1454,6 +1460,23 @@ try {
       const update = await admin.req('PATCH', `/api/resources/${directId}`, { payload: { config: directPayload.config } })
       check('set unrestricted Windows file root', update.statusCode === 200)
       const rootUrl = `/api/files/${directId}/list`
+      const viewUrl = rootUrl + '?view=qa-files'
+      const logins = () => fakeDirect.events.directLoginRequests.filter(r => r.file_transfer).length
+      const before = logins()
+      const [first, second] = await Promise.all([member.req('GET', viewUrl), member.req('GET', viewUrl + '&path=/D:')])
+      check('concurrent navigation shares one login and keeps replies ordered', logins() === before + 1 && parse(first).path === '/' && parse(second).path === '/D:')
+      await member.req('GET', viewUrl + '&path=/C:')
+      check('change drive reuses file connection', logins() === before + 1)
+      await admin.req('GET', viewUrl)
+      check('same view token cannot share connections across users', logins() === before + 2)
+      const disconnect = `/api/files/${directId}/disconnect?view=qa-files`
+      await admin.req('POST', disconnect)
+      await member.req('GET', viewUrl)
+      check('closing another login leaves member connected', logins() === before + 2)
+      const closed = await member.req('POST', disconnect)
+      await member.req('GET', viewUrl)
+      check('leaving file browser releases connection', closed.statusCode === 204 && logins() === before + 3)
+      await member.req('POST', disconnect)
       const drives = parse(await member.req('GET', rootUrl))
       check('ignore unsolicited home and normalize drive roots', drives.entries?.map((e: any) => e.path).join(',') === '/C:,/D:', JSON.stringify(drives))
       for (const drive of ['C:', 'D:']) {

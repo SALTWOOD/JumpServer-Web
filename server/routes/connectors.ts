@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify'
+import { FileSessionPool, type FileResource } from '../services/rustdesk-files.js'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { requireUser } from '../lib/auth.js'
 import { ApiError, badRequest, forbidden, replyError } from '../lib/http.js'
 import { audit } from '../lib/audit.js'
@@ -115,13 +116,32 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
+  const pool = new FileSessionPool()
+  app.addHook('onClose', async () => pool.shutdown())
+
+  function fileResource(req: FastifyRequest, id: string, user: SessionUser): FileResource {
+    const row = getResourceRow(id, user)
+    requireChannel(user, row, 'files')
+    const { view } = req.query as { view?: string }
+    if (!view || !req.sessionTokenHash) return row
+    if (typeof view !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(view)) throw badRequest('无效的文件会话')
+    return { ...row, fileScope: { pool, hash: req.sessionTokenHash, view } }
+  }
+
+  app.post('/api/files/:id/disconnect', async (req, reply) => {
+    requireUser(req)
+    const { id } = req.params as { id: string }
+    const { view } = req.query as { view?: string }
+    if (req.sessionTokenHash && typeof view === 'string') pool.disconnect(req.sessionTokenHash, id, view)
+    return reply.code(204).send()
+  })
+
   app.get('/api/files/:id/list', async (req, reply) => {
     try {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       const paths = filePaths(row, user)
       const listing = await listFiles(row, paths.remote(path))
       listing.path = paths.visible(listing.path)
@@ -137,8 +157,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const user = requireUser(req)
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       const { filename, buffer } = await readUpload(req)
       const paths = filePaths(row, user)
       const entry = await uploadFileToDir(row, paths.remote(path), filename, buffer)
@@ -156,8 +175,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path, inline } = req.query as { path?: string; inline?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       const file = await downloadFile(row, filePaths(row, user).remote(path))
       audit(req, { action: 'files.download', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `下载文件 ${path}` })
       reply.header('Content-Type', 'application/octet-stream')
@@ -176,8 +194,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path } = (req.body || {}) as { path?: string }
       if (!path) throw badRequest('缺少目录路径')
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       const paths = filePaths(row, user)
       const entry = await makeDirectory(row, paths.remote(path))
       entry.path = paths.visible(entry.path)
@@ -194,8 +211,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { path } = req.query as { path?: string }
       if (!path) throw badRequest('缺少 path 参数')
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       await deletePath(row, filePaths(row, user).remote(path))
       audit(req, { action: 'files.delete', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `删除 ${path}` })
       return reply.send({ ok: true })
@@ -210,8 +226,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string }
       const { from, to } = (req.body || {}) as { from?: string; to?: string }
       if (!from || !to) throw badRequest('缺少源路径或目标路径')
-      const row = getResourceRow(id, user)
-      requireChannel(user, row, 'files')
+      const row = fileResource(req, id, user)
       const paths = filePaths(row, user)
       await renamePath(row, paths.remote(from), paths.remote(to))
       audit(req, { action: 'files.rename', category: 'session', targetType: 'resource', targetId: row.id, targetName: row.name, detail: `重命名 ${from} → ${to}` })

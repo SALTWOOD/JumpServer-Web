@@ -23,6 +23,7 @@ import type { FileListing, ResourceFileEntry, ServerConfig, SessionUser } from '
 import type { ResourceRow } from '../lib/resources.js'
 import { normalizeServerConfig } from './rustdesk/config.js'
 import {
+  type FileResource,
   listRustDeskFiles,
   downloadRustDeskFile,
   uploadRustDeskFile,
@@ -196,7 +197,7 @@ export function fileRootPath(row: ResourceRow): string {
   return resolveSftpPath(cfg.files?.rootPath || '/')
 }
 
-export async function listFiles(row: ResourceRow, rawPath?: string): Promise<FileListing> {
+export async function listFiles(row: FileResource, rawPath?: string): Promise<FileListing> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -215,7 +216,7 @@ export async function listFiles(row: ResourceRow, rawPath?: string): Promise<Fil
   return { path, entries, protocol: 'sftp', demo: false }
 }
 
-export async function downloadFile(row: ResourceRow, rawPath: string): Promise<{ name: string; stream: Readable; size?: number }> {
+export async function downloadFile(row: FileResource, rawPath: string): Promise<{ name: string; stream: Readable; size?: number }> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -238,7 +239,7 @@ export async function downloadFile(row: ResourceRow, rawPath: string): Promise<{
   return { name: file.name, stream: Readable.from(file.data), size: file.size }
 }
 
-export async function uploadFileToDir(row: ResourceRow, rawDir: string, rawName: string, data: Buffer): Promise<ResourceFileEntry> {
+export async function uploadFileToDir(row: FileResource, rawDir: string, rawName: string, data: Buffer): Promise<ResourceFileEntry> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -260,7 +261,7 @@ export async function uploadFileToDir(row: ResourceRow, rawDir: string, rawName:
   return { name, path: target, type: 'file', size: data.length, modifiedAt: new Date().toISOString() }
 }
 
-export async function makeDirectory(row: ResourceRow, rawPath: string): Promise<ResourceFileEntry> {
+export async function makeDirectory(row: FileResource, rawPath: string): Promise<ResourceFileEntry> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -285,7 +286,7 @@ export async function makeDirectory(row: ResourceRow, rawPath: string): Promise<
   return { name: baseName(path), path, type: 'dir', size: 0, modifiedAt: new Date().toISOString() }
 }
 
-export async function deletePath(row: ResourceRow, rawPath: string): Promise<void> {
+export async function deletePath(row: FileResource, rawPath: string): Promise<void> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')
@@ -305,7 +306,7 @@ export async function deletePath(row: ResourceRow, rawPath: string): Promise<voi
   })
 }
 
-export async function renamePath(row: ResourceRow, rawFrom: string, rawTo: string): Promise<void> {
+export async function renamePath(row: FileResource, rawFrom: string, rawTo: string): Promise<void> {
   const cfg = normalizeServerConfig(parseResourceConfig(row) as ServerConfig)
   const f = cfg.files
   if (!f) throw badRequest('该服务器未配置文件管理')

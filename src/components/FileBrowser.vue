@@ -42,8 +42,36 @@ const canWrite = computed(() => !isS3Root.value && !driveList.value)
 const isDemo = computed(() => !!listing.value?.demo)
 const buckets = computed(() => listing.value?.buckets || [])
 
+function newView() {
+  return crypto.getRandomValues(new Uint32Array(4)).join('-')
+}
+
+let view = newView()
+function viewQuery() {
+  return props.kind === 'files' ? '?view=' + view : ''
+}
+
+function disconnect(url = base.value) {
+  if (!url.startsWith('/api/files/')) return
+  const closing = view
+  view = newView()
+  void fetch(url + '/disconnect?view=' + closing, {
+    method: 'POST', credentials: 'same-origin', keepalive: true,
+  }).catch(() => {}) // The server also expires abandoned views.
+}
+
+function onPageHide(event: PageTransitionEvent) {
+  if (!event.persisted) disconnect()
+}
+onMounted(() => window.addEventListener('pagehide', onPageHide))
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide)
+  disconnect()
+})
+
 function pathQuery(path: string, extra = ''): string {
-  return `?path=${encodeURIComponent(path)}${extra}`
+  const query = viewQuery()
+  return `${query ? query + '&' : '?'}path=${encodeURIComponent(path)}${extra}`
 }
 
 const parent = computed<string | null>(() => {
@@ -74,26 +102,30 @@ const crumbs = computed<{ label: string; path: string }[]>(() => {
 })
 
 async function load(path?: string, opts: { silent?: boolean } = {}) {
+  const requestedView = view
   if (!opts.silent) loading.value = true
   error.value = ''
   try {
-    const url = path !== undefined && path !== '' ? `${base.value}/list${pathQuery(path)}` : `${base.value}/list`
+    const url = path !== undefined && path !== '' ? `${base.value}/list${pathQuery(path)}` : `${base.value}/list${viewQuery()}`
     const data = await api.get<FileListing>(url)
+    if (requestedView !== view) return
     listing.value = data
     if (!rootPath.value) rootPath.value = data.path || '/'
     if (data.path) navigated.value = true
   } catch (err: any) {
+    if (requestedView !== view) return
     error.value = err instanceof Error ? err.message : '加载目录失败'
     if (!opts.silent) toastError(err, '加载目录失败')
   } finally {
-    loading.value = false
+    if (requestedView === view) loading.value = false
   }
 }
 
 onMounted(() => load())
 watch(
-  () => [props.resourceId, props.kind],
-  () => {
+  base,
+  (_, oldBase) => {
+    disconnect(oldBase)
     rootPath.value = ''
     navigated.value = false
     listing.value = null
@@ -271,7 +303,7 @@ async function submitPrompt() {
   promptBusy.value = true
   try {
     if (promptMode.value === 'mkdir') {
-      await api.post(`${base.value}/mkdir`, { path: joinPath(currentPath.value, name) })
+      await api.post(`${base.value}/mkdir${viewQuery()}`, { path: joinPath(currentPath.value, name) })
       toast.success(`已创建目录「${name}」`)
     } else if (promptTarget.value) {
       const e = promptTarget.value
@@ -282,7 +314,7 @@ async function submitPrompt() {
       const idx = e.path.lastIndexOf('/')
       const dir = idx <= 0 ? '/' : e.path.slice(0, idx)
       const to = joinPath(dir, name)
-      await api.post(`${base.value}/rename`, props.kind === 'storage' ? { from: e.path, to, type: e.type } : { from: e.path, to })
+      await api.post(`${base.value}/rename${viewQuery()}`, props.kind === 'storage' ? { from: e.path, to, type: e.type } : { from: e.path, to })
       toast.success(`已重命名为「${name}」`)
     }
     promptMode.value = null

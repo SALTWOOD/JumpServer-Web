@@ -88,6 +88,12 @@ export function resolveSession(req: FastifyRequest): SessionUser | null {
   const token = req.cookies?.[SESSION_COOKIE]
   if (!token) return null
   const hash = sha256hex(token)
+  const user = resolveSessionHash(hash)
+  if (user) req.sessionTokenHash = hash
+  return user
+}
+
+export function resolveSessionHash(hash: string): SessionUser | null {
   const row = get<SessionRow>(
     `SELECT s.token_hash, s.user_id, u.id AS id, s.expires_at, u.email, u.name, u.title, u.role, u.status, u.is_demo
      FROM auth_sessions s JOIN users u ON u.id = s.user_id
@@ -99,7 +105,6 @@ export function resolveSession(req: FastifyRequest): SessionUser | null {
     run('DELETE FROM auth_sessions WHERE token_hash = ?', hash)
     return null
   }
-  req.sessionTokenHash = hash
   return toSessionUser(row, userHasPasskey(row.user_id))
 }
 
