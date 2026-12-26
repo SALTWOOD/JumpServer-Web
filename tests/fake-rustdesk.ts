@@ -42,6 +42,7 @@ export interface FakeRustDeskOptions {
 export interface FakeRustDeskEvents {
   punchRequests: any[]
   requestRelayRequests: any[]
+  windowsFiles?: boolean
   loginRequests: any[]
   directLoginRequests: any[]
   punchDirectConnects: number
@@ -283,6 +284,13 @@ export async function startFakeRustDesk(opts: FakeRustDeskOptions): Promise<Fake
           const fa = msg.file_action
           if (fa.read_dir) {
             const p = normalize(fa.read_dir.path)
+            if (events.windowsFiles) {
+              sendMessage({ file_response: { dir: { path: 'C:\\Users\\ops', entries: [] } } })
+              const entries = p === '/' ? ['C:\\', 'D:'].map(name => ({ entry_type: 3, name }))
+                : [{ entry_type: 0, name: 'Users' }]
+              sendMessage({ file_response: { dir: { path: fa.read_dir.path, entries } } })
+              continue
+            }
             const node = fs.get(p)
             events.fileActions.push({ action: 'read_dir', path: p })
             if (!node) {
@@ -471,7 +479,7 @@ export async function startFakeRustDesk(opts: FakeRustDeskOptions): Promise<Fake
         peer_info: {
           hostname: opts.hostname || 'fake-rustdesk-host',
           username: 'ops',
-          platform: 'Linux',
+          platform: events.windowsFiles ? 'Windows' : 'Linux',
           version: '1.4.2',
           current_display: 0,
           displays: [{ x: 0, y: 0, width: 1280, height: 720, name: 'Fake Display', scale: 1 }],

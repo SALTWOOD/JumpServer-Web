@@ -36,7 +36,9 @@ const base = computed(() =>
 const currentPath = computed(() => listing.value?.path || '/')
 const protocol = computed(() => listing.value?.protocol || (props.kind === 'storage' ? 's3' : 'sftp'))
 const isS3Root = computed(() => props.kind === 'storage' && protocol.value === 's3' && currentPath.value === '/' && !!listing.value?.buckets)
-const canWrite = computed(() => !isS3Root.value)
+const driveList = computed(() => protocol.value === 'rustdesk' && currentPath.value === '/' &&
+  listing.value?.entries.some(entry => entry.type === 'dir' && /^[a-z]:$/i.test(entry.name)))
+const canWrite = computed(() => !isS3Root.value && !driveList.value)
 const isDemo = computed(() => !!listing.value?.demo)
 const buckets = computed(() => listing.value?.buckets || [])
 
@@ -59,7 +61,7 @@ const parent = computed<string | null>(() => {
 const crumbs = computed<{ label: string; path: string }[]>(() => {
   const p = currentPath.value
   const root = rootPath.value || '/'
-  const rootLabel = root === '/' ? '根目录' : root
+  const rootLabel = root === '/' ? (driveList.value || /^\/[a-z]:/i.test(p) ? '此电脑' : '根目录') : root
   if (p === root) return [{ label: rootLabel, path: root }]
   const rel = root === '/' ? p.replace(/^\//, '') : p.slice(root.length + 1)
   const out = [{ label: rootLabel, path: root }]
@@ -371,7 +373,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
         </template>
       </div>
 
-      <ProtocolBadge :protocol="protocol" :protocol-label="protocol === 'sftp' ? 'SFTP' : protocol === 'rustdesk' ? 'RustDesk 文件' : protocol === 's3' ? 'S3' : protocol === 'webdav' ? 'WebDAV' : protocol.toUpperCase()" :channel="'files'" />
+      <ProtocolBadge class="max-sm:!hidden" :protocol="protocol" :protocol-label="protocol === 'sftp' ? 'SFTP' : protocol === 'rustdesk' ? 'RustDesk 文件' : protocol === 's3' ? 'S3' : protocol === 'webdav' ? 'WebDAV' : protocol.toUpperCase()" :channel="'files'" />
       <span v-if="isDemo" class="badge badge-amber" style="height: 22px">演示{{ props.kind === 'storage' ? '存储池' : '文件系统' }}</span>
 
       <div class="flex items-center gap-1.5">
@@ -472,7 +474,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPageKey))
                   <td>
                     <div class="flex items-center justify-end gap-0.5" @click.stop>
                       <button class="btn btn-ghost btn-icon btn-sm" title="打开目录" @click="openEntry(e)"><FolderOpen :size="14" /></button>
-                      <template v-if="!isS3Root">
+                      <template v-if="canWrite">
                         <button class="btn btn-ghost btn-icon btn-sm" title="重命名" @click="openRename(e)"><Pencil :size="13" /></button>
                         <button
                           class="btn btn-sm"

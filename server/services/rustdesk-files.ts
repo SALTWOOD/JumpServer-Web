@@ -221,7 +221,8 @@ async function withRdFiles<T>(
 export async function listRustDeskFiles(row: ResourceRow, cfg: ServerConfig, rawPath?: string): Promise<FileListing> {
   const root = rdVirtualRoot(cfg)
   const vpath = normalizeVirtual(root, rawPath)
-  return withRdFiles(row, cfg, async (client) => {
+  return withRdFiles(row, cfg, async (client, platform) => {
+    const windows = /^windows/i.test(platform)
     const id = nextJobId()
     client.send({ read_dir: { path: toRemotePath(vpath), include_hidden: true } })
     const deadline = Date.now() + 20000
@@ -232,12 +233,21 @@ export async function listRustDeskFiles(row: ResourceRow, cfg: ServerConfig, raw
       if (!dir) continue
       // The response id for a plain ReadDir is normally 0; skip stale replies for other jobs.
       if (dir.id !== undefined && Number(dir.id) !== 0 && Number(dir.id) !== id) continue
+      // Login can push an unsolicited home directory before our ReadDir response.
+      const returned = String(dir.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+      const actual = returned.startsWith('/') ? returned : '/' + returned
+      const drives = windows && vpath === '/' && dir.entries?.some((entry: any) => entry.entry_type === 3)
+      if (returned && !drives && (windows ? actual.toLowerCase() !== vpath.toLowerCase() : actual !== vpath)) continue
       const entries: ResourceFileEntry[] = []
       for (const e of Array.isArray(dir.entries) ? dir.entries : []) {
-        const name = String(e.name || '').replace(/\\/g, '/')
+        let name = String(e.name || '').replace(/\\/g, '/')
+        if (e.entry_type === 3) {
+          if (vpath !== '/' || !/^[a-z]:\/?$/i.test(name)) continue
+          name = name.slice(0, 2)
+        } else if (windows && vpath === '/') continue
         if (!name || name === '.' || name === '..') continue
         if (name.includes('/')) continue // defensive: regular entries should not contain separators
-        const t = Number(e.entry_type ?? 4)
+        const t = Number(e.entry_type ?? 0)
         const isDir = t === 0 || t === 2 || t === 3
         const isDrive = t === 3
         entries.push({
@@ -399,7 +409,7 @@ export async function mkdirRustDesk(row: ResourceRow, cfg: ServerConfig, rawPath
 export async function deleteRustDeskPath(row: ResourceRow, cfg: ServerConfig, rawPath: string): Promise<void> {
   const root = rdVirtualRoot(cfg)
   const vpath = normalizeVirtual(root, rawPath)
-  if (vpath === root) throw forbidden('不能删除根目录')
+  if (vpath === root || /^\/[a-z]:$/i.test(vpath)) throw forbidden('不能删除根目录')
   const remote = toRemotePath(vpath)
   return withRdFiles(row, cfg, async (client) => {
     // Determine whether the target is a directory (FileAction has distinct remove_dir/remove_file).
@@ -443,7 +453,7 @@ export async function renameRustDeskPath(
   const root = rdVirtualRoot(cfg)
   const from = normalizeVirtual(root, rawFrom)
   const to = normalizeVirtual(root, rawTo)
-  if (from === root) throw forbidden('不能移动根目录')
+  if (from === root || /^\/[a-z]:$/i.test(from) || /^\/[a-z]:$/i.test(to)) throw forbidden('不能移动根目录')
   if (from === to) return
   const fromName = from.split('/').filter(Boolean).pop() || ''
   const toName = to.split('/').filter(Boolean).pop() || ''

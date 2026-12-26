@@ -1449,6 +1449,17 @@ try {
       const fdl = await member.req('GET', `/api/files/${directId}/download?path=/hello.txt`)
       check('direct-mode file download works', fdl.statusCode === 200 && fdl.body === 'hello from fake rustdesk', fdl.body.slice(0, 60))
       check('direct file login used file_transfer union', fakeDirect.events.directLoginRequests.some((l) => !!l.file_transfer))
+      fakeDirect.events.windowsFiles = true
+      directPayload.config.files.rootPath = '/'
+      const update = await admin.req('PATCH', `/api/resources/${directId}`, { payload: { config: directPayload.config } })
+      check('set unrestricted Windows file root', update.statusCode === 200)
+      const rootUrl = `/api/files/${directId}/list`
+      const drives = parse(await member.req('GET', rootUrl))
+      check('ignore unsolicited home and normalize drive roots', drives.entries?.map((e: any) => e.path).join(',') === '/C:,/D:', JSON.stringify(drives))
+      for (const drive of ['C:', 'D:']) {
+        const dir = parse(await member.req('GET', rootUrl + '?path=/' + drive))
+        check('enter Windows drive ' + drive, dir.entries?.[0]?.path === '/' + drive + '/Users')
+      }
     } finally {
       await fakeDirect.stop()
     }
