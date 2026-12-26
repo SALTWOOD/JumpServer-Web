@@ -770,7 +770,6 @@
   border-bottom: 1px solid var(--border);
 }
 .search-trigger {
-  display: flex;
   align-items: center;
   gap: 9px;
   height: 34px;

@@ -98,7 +98,7 @@ function recentGrants(): GrantDTO[] {
       <div>
         <div class="eyebrow mb-1.5 flex items-center gap-2"><span class="dot" style="background: var(--accent)" /> Access Control</div>
         <h1 class="page-title">访问控制</h1>
-        <p class="page-sub">按成员或分组授权资源通道，取并集生效。</p>
+        <p class="page-sub">成员与分组权限合并生效。</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn" :disabled="loading" @click="load"><RefreshCw :size="14" :class="loading ? 'animate-spin' : ''" /> 刷新</button>
@@ -196,16 +196,16 @@ function recentGrants(): GrantDTO[] {
           <div class="card flex flex-wrap items-center gap-3 p-4">
             <ResourceGlyph :type="selected.type" :size="40" />
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="truncate text-[15px] font-bold tracking-[-0.015em]">{{ selected.name }}</h2>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <h2 class="w-full truncate sm:w-auto text-[15px] font-bold tracking-[-0.015em]">{{ selected.name }}</h2>
                 <StatusBadge :status="selected.status" />
                 <span class="badge" :class="`badge-${TYPE_META[selected.type].tone}`">{{ TYPE_META[selected.type].label }}</span>
               </div>
-              <div class="mt-0.5 line-clamp-1 text-[11.5px] text-2">{{ selected.description || '暂无描述' }}</div>
+              <div v-if="selected.description" class="mt-0.5 line-clamp-1 text-[11.5px] text-2">{{ selected.description }}</div>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="badge" style="background: var(--surface-2)"><Layers :size="11" /> 支持通道：{{ selected.sessions.map((s) => s.protocolLabel).join(' / ') }}</span>
-              <RouterLink :to="`/app/resources/${selected.id}`" class="btn btn-sm">资源详情 <ArrowRight :size="12" /></RouterLink>
+            <div class="flex w-full min-w-0 items-center justify-between gap-2 sm:w-auto">
+              <span class="flex min-w-0 items-center gap-1 text-xs text-2"><Layers :size="12" class="shrink-0" /><span class="truncate">{{ selected.sessions.map((s) => s.protocolLabel).join(' / ') }}</span></span>
+              <RouterLink :to="`/app/resources/${selected.id}`" class="btn btn-sm">详情 <ArrowRight :size="12" /></RouterLink>
             </div>
           </div>
 

@@ -248,12 +248,12 @@ watch(collapsed, (v) => {
               <Sparkles :size="11" /> 演示模式
             </span>
           </div>
-          <div class="text-[10.5px] text-3 sm:hidden">Jump · {{ pageTitle }}</div>
+          <div class="truncate text-sm font-semibold sm:hidden">{{ pageTitle }}</div>
         </div>
 
         <button class="search-trigger hidden w-[260px] md:flex" @click="paletteOpen = true">
           <Search :size="14" />
-          <span class="flex-1 text-left">搜索资源、页面或操作…</span>
+          <span class="flex-1 text-left">搜索资源或操作…</span>
           <span class="flex items-center gap-0.5">
             <span class="kbd">Ctrl</span>
             <span class="kbd">K</span>
