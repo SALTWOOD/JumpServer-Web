@@ -29,6 +29,7 @@ export type RustDeskChannel = 'desktop' | 'shell' | 'files'
 export type RdMessage = Record<string, any>
 
 export interface RustDeskSessionOptions {
+  operatorName?: string
   endpoint: ResolvedRustDeskEndpoint
   password: string
   channel: RustDeskChannel
@@ -671,11 +672,12 @@ function buildLoginRequest(
   endpoint: ResolvedRustDeskEndpoint,
   channel: RustDeskChannel,
   passwordDigest: Buffer,
+  operatorName?: string,
 ): Record<string, any> {
   const req: Record<string, any> = {
     username: rustDeskLoginUsername(endpoint),
-    my_id: `jump${nodeRandomBytes(6).toString('hex')}`,
-    my_name: 'Jump Bridge',
+    my_id: `${operatorName ? '' : 'jump'}${nodeRandomBytes(6).toString('hex')}`,
+    my_name: operatorName || 'Jump Bridge',
     my_platform: 'Linux',
     version: RUSTDESK_WIRE_VERSION,
     session_id: Number(BigInt('0x' + nodeRandomBytes(7).toString('hex'))),
@@ -700,6 +702,7 @@ async function performLogin(
   password: string,
   log: (s: string) => void,
   signal?: AbortSignal,
+  operatorName?: string,
 ): Promise<any> {
   // Wait for Hash{salt, challenge} from the controlled peer.
   let hash: { salt: string; challenge: string } | null = null
@@ -724,7 +727,7 @@ async function performLogin(
 
   const h1 = sha256(password, hash.salt)
   const digest = password ? sha256(h1, hash.challenge) : Buffer.alloc(0)
-  link.sendFrame(encode('Message', { login_request: buildLoginRequest(endpoint, channel, digest) }))
+  link.sendFrame(encode('Message', { login_request: buildLoginRequest(endpoint, channel, digest, operatorName) }))
   log(`已提交登录请求：username=${rustDeskLoginUsername(endpoint)} channel=${channel} password=${password ? '已按挑战哈希' : '空'}`)
 
   const loginDeadline = Date.now() + (password ? 18000 : 90000)
@@ -762,6 +765,7 @@ async function connectDirectPeer(
   log: (s: string) => void,
   signal: AbortSignal | undefined,
   registerLink: (link: RustDeskLink) => void,
+  operatorName?: string,
 ): Promise<RustDeskSession> {
   const host = endpoint.directHost || endpoint.serverHost
   const port = endpoint.directPort || endpoint.serverPort
@@ -776,7 +780,7 @@ async function connectDirectPeer(
   registerLink(link)
   log(`[direct] TCP 已连接 ${host}:${port}（${Date.now() - t0}ms），等待主机发送认证挑战（Hash）`)
   try {
-    const peerInfoObj = await performLogin(link, endpoint, channel, password, log, signal)
+    const peerInfoObj = await performLogin(link, endpoint, channel, password, log, signal, operatorName)
     log('[direct] 登录成功（明文 TCP 直连，无 rendezvous / 中继 / 流加密）')
     link.onFrame = null
     return new RustDeskSession(link, channel, peerInfoObj)
@@ -812,7 +816,7 @@ export async function connectRustDesk(opts: RustDeskSessionOptions): Promise<Rus
     log(`[connect] ${describeRustDeskEndpoint(endpoint)} channel=${channel} password=${password ? '已配置' : '空'}`)
 
     if (endpoint.mode === 'direct') {
-      return await connectDirectPeer(endpoint, channel, password, log, signal, (l) => links.push(l))
+      return await connectDirectPeer(endpoint, channel, password, log, signal, (l) => links.push(l), opts.operatorName)
     }
 
     const t0 = Date.now()
@@ -866,7 +870,7 @@ export async function connectRustDesk(opts: RustDeskSessionOptions): Promise<Rus
       }
 
       await securePeerHandshake(peerLink, endpoint, signedIdPk, log, signal)
-      const peerInfoObj = await performLogin(peerLink, endpoint, channel, password, log, signal)
+      const peerInfoObj = await performLogin(peerLink, endpoint, channel, password, log, signal, opts.operatorName)
       log(`RustDesk 会话建立完成（总耗时 ${Date.now() - t0}ms）`)
 
       peerLink.onFrame = null

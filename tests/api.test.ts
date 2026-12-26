@@ -1113,6 +1113,8 @@ try {
       check('binary WS frame has u32 header + JSON + VP9 keyframe payload', ev1.header?.c === 'vp9' && ev1.header?.k === true && ev1.header?.p === 0 && ev1.header?.d === 0 && ev1.data.toString('utf8') === 'fake-vp9-keyframe', JSON.stringify({ header: ev1.header, data: ev1.data.toString().slice(0, 40) }))
       check('streaming notification sent after first frame', !!d.events.find((e) => e.kind === 'text' && e.type === 'streaming'))
 
+      const login = fake.events.loginRequests[0]
+      check('desktop identifies authenticated operator', login.my_name === '陈予安' && !login.my_id.startsWith('jump'))
       d.send({ type: 'ping', t: 4242 })
       const pong = await d.json((m) => m.type === 'pong', 4000, 'pong')
       check('ping → pong echoes timestamp', pong.t === 4242)
@@ -1400,6 +1402,7 @@ try {
       await d.opened
       const ready = await d.json((m) => m.type === 'ready', 15000, 'direct desktop ready')
       check('direct-mode desktop reaches ready over plain TCP', ready.protocol === 'rustdesk' && ready.demo === false && !!ready.sessionId, JSON.stringify(ready).slice(0, 200))
+      check('direct desktop identifies operator', fakeDirect.events.directLoginRequests[0]?.my_name === '陈予安')
       check('direct mode skipped rendezvous / relay entirely', fakeDirect.events.punchRequests.length === 0 && fakeDirect.events.relayCount === 0)
       check('direct login sent IP as username (no rendezvous ID)', fakeDirect.events.directLoginRequests.length === 1 && fakeDirect.events.directLoginRequests[0].username === '127.0.0.1' && fakeDirect.events.directLoginRequests[0].my_platform === 'Linux' && Array.from(fakeDirect.events.directLoginRequests[0].password || []).length === 32, JSON.stringify({ u: fakeDirect.events.directLoginRequests[0]?.username, p: fakeDirect.events.directLoginRequests[0]?.password?.length }))
       const ev1 = await d.binary(10000)
