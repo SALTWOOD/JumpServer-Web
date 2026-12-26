@@ -123,9 +123,9 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
     const row = getResourceRow(id, user)
     requireChannel(user, row, 'files')
     const { view } = req.query as { view?: string }
-    if (!view || !req.sessionTokenHash) return row
+    if (!view || !req.sessionTokenHash) return { ...row, operatorName: user.name }
     if (typeof view !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(view)) throw badRequest('无效的文件会话')
-    return { ...row, fileScope: { pool, hash: req.sessionTokenHash, view } }
+    return { ...row, operatorName: user.name, fileScope: { pool, hash: req.sessionTokenHash, view } }
   }
 
   app.post('/api/files/:id/disconnect', async (req, reply) => {

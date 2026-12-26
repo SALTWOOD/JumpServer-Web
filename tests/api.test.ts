@@ -1220,6 +1220,7 @@ try {
       const ready = await t.json((m) => m.type === 'ready', 20000, 'rustdesk terminal ready')
       check('RustDesk terminal bridge reaches ready with sanitized peer info', ready.protocol === 'rustdesk' && ready.demo === false && Object.keys(ready).sort().join(',') === 'demo,hostLabel,kind,protocol,sessionId,type', JSON.stringify(ready).slice(0, 200))
       check('terminal login used RustDesk terminal channel (conn_type=5)', fake.events.punchRequests.some((p) => p.conn_type === 5) && fake.events.loginRequests.some((l) => !!l.terminal), JSON.stringify(fake.events.loginRequests.at(-1)?.terminal || null))
+      check('relay terminal identifies signed-in operator', fake.events.loginRequests.some(l => l.terminal && l.my_name === '陈予安' && !l.my_id.startsWith('jump')))
       const open = fake.events.terminalActions.find((a: any) => a.open)
       check('bridge opened RustDesk terminal (rows/cols)', open?.open?.rows === 32 && open?.open?.cols === 120, JSON.stringify(open)?.slice(0, 120))
 
@@ -1265,6 +1266,7 @@ try {
       check('RustDesk files list virtual root / via bridge', list.statusCode === 200 && l.protocol === 'rustdesk' && l.demo === false && l.path === '/', list.body.slice(0, 220))
       check('listing maps FileEntry types (dir/file + size)', l.entries?.some((e: any) => e.name === 'docs' && e.type === 'dir') && l.entries?.some((e: any) => e.name === 'hello.txt' && e.type === 'file' && e.size === 24), JSON.stringify(l.entries)?.slice(0, 220))
       check('file transfer login used RustDesk file_transfer channel (conn_type=1)', fake.events.punchRequests.some((p) => p.conn_type === 1) && fake.events.loginRequests.some((x) => !!x.file_transfer))
+      check('relay file_transfer identifies signed-in operator', fake.events.loginRequests.some(l => l.file_transfer && l.my_name === '陈予安' && !l.my_id.startsWith('jump')))
 
       const docs = parse(await member.req('GET', `${base}/list?view=relay&path=/docs`))
       check('nested directory listing works', docs.entries?.some((e: any) => e.name === 'readme.md' && e.size === 9), JSON.stringify(docs.entries))
@@ -1446,6 +1448,7 @@ try {
       }, 6000)
       check('direct-mode terminal relays input/output', out.includes('echo:id'))
       check('direct terminal login used terminal channel union', fakeDirect.events.directLoginRequests.some((l) => !!l.terminal))
+      check('direct terminal identifies signed-in operator', fakeDirect.events.directLoginRequests.some(l => l.terminal && l.my_name === '陈予安' && !l.my_id.startsWith('jump')))
       t.close()
       await sleep(200)
 
@@ -1455,6 +1458,7 @@ try {
       const fdl = await member.req('GET', `/api/files/${directId}/download?path=/hello.txt`)
       check('direct-mode file download works', fdl.statusCode === 200 && fdl.body === 'hello from fake rustdesk', fdl.body.slice(0, 60))
       check('direct file login used file_transfer union', fakeDirect.events.directLoginRequests.some((l) => !!l.file_transfer))
+      check('direct file_transfer identifies signed-in operator', fakeDirect.events.directLoginRequests.some(l => l.file_transfer && l.my_name === '陈予安' && !l.my_id.startsWith('jump')))
       fakeDirect.events.windowsFiles = true
       directPayload.config.files.rootPath = '/'
       const update = await admin.req('PATCH', `/api/resources/${directId}`, { payload: { config: directPayload.config } })

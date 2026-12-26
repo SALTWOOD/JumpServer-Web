@@ -174,6 +174,7 @@ export async function handleTerminalSocket(socket: WebSocket, req: FastifyReques
         endpoint,
         password,
         channel: 'shell',
+        operatorName: user.name,
         log,
         signal: abort.signal,
       })

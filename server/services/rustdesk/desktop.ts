@@ -161,7 +161,7 @@ export async function handleDesktopSocket(socket: WebSocket, req: FastifyRequest
       endpoint,
       password,
       channel: 'desktop',
-      operatorName: user.name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 64) || 'Jump',
+      operatorName: user.name,
       signal: abort.signal,
       log,
     })

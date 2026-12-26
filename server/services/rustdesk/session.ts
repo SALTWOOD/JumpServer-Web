@@ -677,7 +677,7 @@ function buildLoginRequest(
   const req: Record<string, any> = {
     username: rustDeskLoginUsername(endpoint),
     my_id: `${operatorName ? '' : 'jump'}${nodeRandomBytes(6).toString('hex')}`,
-    my_name: operatorName || 'Jump Bridge',
+    my_name: operatorName?.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 64) || 'Jump',
     my_platform: 'Linux',
     version: RUSTDESK_WIRE_VERSION,
     session_id: Number(BigInt('0x' + nodeRandomBytes(7).toString('hex'))),

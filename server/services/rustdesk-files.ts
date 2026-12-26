@@ -189,7 +189,7 @@ function isDemoRow(row: ResourceRow): boolean {
 }
 
 type FileScope = { pool: FileSessionPool; hash: string; view: string }
-export type FileResource = ResourceRow & { fileScope?: FileScope }
+export type FileResource = ResourceRow & { operatorName?: string; fileScope?: FileScope }
 type Operation<T> = (client: RdFileClient, peerPlatform: string) => Promise<T>
 
 class FileLease {
@@ -219,7 +219,7 @@ class FileLease {
     this.client = undefined
   }
 
-  async run<T>(row: ResourceRow, cfg: ServerConfig, fn: Operation<T>): Promise<T> {
+  async run<T>(row: FileResource, cfg: ServerConfig, fn: Operation<T>): Promise<T> {
     // ReadDir replies have no unique job ID. Serialize commands, including the first login.
     if (this.pending >= 16) throw new ApiError(429, '文件操作过多，请稍后重试', 'files_busy')
     this.pending++
@@ -295,7 +295,7 @@ async function withRdFiles<T>(row: FileResource, cfg: ServerConfig, fn: Operatio
   }
 }
 
-async function openClient(row: ResourceRow, cfg: ServerConfig, signal?: AbortSignal): Promise<RdFileClient> {
+async function openClient(row: FileResource, cfg: ServerConfig, signal?: AbortSignal): Promise<RdFileClient> {
   if (isDemoRow(row)) throw badRequest('演示资源使用内置演示文件系统')
   if (cfg.files?.protocol !== 'rustdesk') throw badRequest('该资源未启用 RustDesk 文件传输')
   const endpoint = resolveRustDeskEndpoint(cfg, 'files')
@@ -313,6 +313,7 @@ async function openClient(row: ResourceRow, cfg: ServerConfig, signal?: AbortSig
       endpoint,
       password,
       channel: 'files',
+      operatorName: row.operatorName,
       signal,
       log,
     })
